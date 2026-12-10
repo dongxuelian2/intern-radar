@@ -48,3 +48,7 @@ python -m unittest -q
 ```
 
 11 个本地模拟测试。尚未联通真实 API 执行端到端测试，也未使用账户实际提交评论。未识别的机器人状态或标签保守标记为 uncertain；分值不明确记为 unknown。统计包含已观测事件中位数，未校正右删失，不能直接视为整体认领时间分布。当前监控为终端输出，没有远程通知或系统后台服务。默认间隔 120 秒，每次请求至少间隔 0.5 秒，读请求遇限流或临时故障退避，平台实际限额尚未核实。
+
+## Long-running monitoring
+
+See [deployment guide](deploy/README.md) for incremental read-only monitoring, persistent rate-limit cooldowns, health checks, and Linux process supervision.
