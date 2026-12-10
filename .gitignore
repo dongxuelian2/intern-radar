@@ -9,3 +9,8 @@ __pycache__/
 *.db-*
 *.csv
 .pytest_cache/
+
+health.json
+health.json.tmp
+supervisor.lock
+*.log
