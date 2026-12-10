@@ -29,7 +29,13 @@ mkdir -p ~/.local/state/intern-radar
 python3 monitor.py --once --db ~/.local/state/intern-radar/tasks.sqlite3 --health ~/.local/state/intern-radar/health.json
 ```
 
-Then run the continuous command without --once under the host's supported process manager. Do not assume that nohup, tmux, or a cloud agent sandbox survives host suspension or replacement.
+Then run the fallback supervisor (Linux, standard library only) in a host-supported persistent session:
+
+```bash
+python3 supervise.py --interval 120
+```
+
+The supervisor locks its state directory and restarts an exited worker after five seconds. Stop the supervisor with SIGTERM or Ctrl+C. Do not run it alongside the systemd service. The supervisor itself still needs a persistent host or an external manager. Do not assume that nohup, tmux, or a cloud agent sandbox survives host suspension or replacement.
 
 ## Operator checks
 
