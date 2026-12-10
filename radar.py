@@ -70,7 +70,7 @@ def internship(i):
 def classify(i,comments):
     events=[]
     for c in sorted(comments,key=lambda c:parse(c.get('created_at')) or dt.datetime.min.replace(tzinfo=UTC)):
-        b=(c.get('body') or '').strip(); u=(c.get('user') or {}).get('login',''); t=c.get('created_at')
+        b=(c.get('body') or '').strip(); u=(c.get('user') or {}).get('login') or ''; t=c.get('created_at')
         if not parse(t): continue
         if u.lower()==BOT:
             if '感谢您认领此任务' in b: events.append(('reserved',t))

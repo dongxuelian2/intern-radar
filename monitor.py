@@ -1,212 +1,185 @@
 #!/usr/bin/env python3
-"""Low-request, read-only AtomGit monitor; persistent SQLite event journal."""
+"""Persistent read-only monitoring with incremental snapshots and durable cooldown."""
 import argparse
 import datetime as dt
 import email.utils
 import json
+import logging
 import os
+from pathlib import Path
 import sqlite3
-import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
-from radar import DEFAULT, BLOCKED, path, points, parse
 
-PAGE = 100
-RECONCILE = 3600
+import radar
+
+LOG = logging.getLogger("intern-radar")
 MIN_INTERVAL = 60
+RECONCILE = 3600
 
-def db_open(filename):
-    db = sqlite3.connect(filename, timeout=20)
-    db.row_factory = sqlite3.Row
+def retry_after(value, current):
+    if not value:
+        return 0
+    try:
+        return max(0, int(value))
+    except ValueError:
+        try:
+            return max(0, email.utils.parsedate_to_datetime(value).timestamp() - current)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+def write_health(filename, **state):
+    p = Path(filename)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps({"time": time.time(), **state}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+def fingerprint(issue):
+    return json.dumps([issue.get("updated_at"), issue.get("state"),
+                       sorted(radar.labels(issue)), issue.get("comments"),
+                       issue.get("comments_count"), issue.get("assignee"),
+                       issue.get("assignees"), issue.get("title"), issue.get("body")],
+                      sort_keys=True, ensure_ascii=False)
+
+class ReadAPI(radar.API):
+    """No mutating endpoints, no hidden retries. One durable backoff in run()."""
+    def call(self, p, params=None, body=None):
+        if body is not None:
+            raise ValueError("monitor is read-only")
+        url = self.host + p + ("?" + urlencode(params) if params else "")
+        headers = {"Accept":"application/json", "User-Agent":"intern-radar-monitor/0.2"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        time.sleep(max(0, self.delay - (time.monotonic() - self.last)))
+        self.last = time.monotonic()
+        with urlopen(Request(url, headers=headers), timeout=25) as response:
+            return json.load(response)
+
+def open_db(filename):
+    db = radar.db_open(filename)
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("PRAGMA journal_mode=WAL")
     db.executescript("""
-    CREATE TABLE IF NOT EXISTS radar_seen(
-        repo TEXT, number TEXT, snapshot TEXT NOT NULL,
-        PRIMARY KEY(repo,number));
-    CREATE TABLE IF NOT EXISTS radar_events(
-        id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT, number TEXT,
-        kind TEXT, seen_at REAL, snapshot TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS radar_meta(
-        key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS monitor_snapshot(
+            repo TEXT NOT NULL, number TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            observed REAL NOT NULL, PRIMARY KEY(repo,number));
+        CREATE TABLE IF NOT EXISTS monitor_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """)
     return db
 
-def get_meta(db, key, default=0):
-    r = db.execute("SELECT value FROM radar_meta WHERE key=?", (key,)).fetchone()
-    return json.loads(r[0]) if r else default
+def get_meta(db, key, default="0"):
+    row = db.execute("SELECT value FROM monitor_meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
 
 def set_meta(db, key, value):
-    db.execute("INSERT OR REPLACE INTO radar_meta VALUES (?,?)", (key,json.dumps(value)))
-
-def snapshot(i):
-    ls = sorted({str((x.get("name") or "") if isinstance(x,dict) else x).lower()
-                 for x in (i.get("labels") or [])})
-    # Existing parser expects a non-null label array.
-    p = points(dict(i, labels=ls))
-    relevant = p is not None or "intern" in ls or any(x.startswith("intern-task-") for x in ls) or "开源实习" in (i.get("title") or "")
-    if not relevant:
-        return None
-    if i.get("state") != "open":
-        state = "not-open"
-    elif set(ls) & BLOCKED or i.get("assignee") or i.get("assignees"):
-        state = "occupied-indicator"
-    else:
-        state = "check-comments"
-    return {"title": i.get("title") or "", "points": p, "state": state,
-            "labels": ls, "created_at": i.get("created_at"),
-            "url": i.get("html_url"), "comments": i.get("comments")}
-
-def retry_after(headers, now):
-    v = headers.get("Retry-After", "")
-    try:
-        return max(0, int(v))
-    except (ValueError, TypeError):
-        try:
-            return max(0, email.utils.parsedate_to_datetime(v).timestamp()-now)
-        except (ValueError, TypeError, OverflowError, AttributeError):
-            return 0
-
-class Client:
-    def __init__(self, host):
-        self.host = host.rstrip("/") + "/api/v5"
-        self.token = os.getenv("ATOMGIT_TOKEN")
-    def page(self, repo, n):
-        q = urlencode({"state":"all", "sort":"created", "direction":"desc",
-                       "page":n, "per_page":PAGE})
-        headers = {"Accept":"application/json","User-Agent":"intern-radar-monitor/0.2"}
-        if self.token:
-            headers["Authorization"] = "Bearer " + self.token
-        with urlopen(Request(self.host + path(repo) + "?" + q, headers=headers),timeout=25) as r:
-            items = json.load(r)
-        if not isinstance(items,list) or any(not isinstance(i,dict) or i.get("number") is None for i in items):
-            raise ValueError("Invalid issue-list response")
-        return items
-
-def poll(client, db, repo, now, full=False):
-    key = "reconciled:"+repo
-    initialized = bool(get_meta(db,"initialized:"+repo,False))
-    full = full or not initialized or now-get_meta(db,key)>=RECONCILE
-    known = {r["number"]:json.loads(r["snapshot"]) for r in
-             db.execute("SELECT number,snapshot FROM radar_seen WHERE repo=?",(repo,))}
-    batch = []
-    page = 1
-    visited = set()
-    prev_date = None
-    while True:
-        items = client.page(repo,page)
-        if not items:
-            break
-        ids = [str(i["number"]) for i in items]
-        if len(set(ids)) != len(ids) or visited.intersection(ids):
-            raise ValueError("Unstable or repeated pagination; retry later")
-        visited.update(ids)
-        batch.extend(items)
-        # Verify descending dates before allowing a first-page-only scan.
-        for i in items:
-            date = parse(i.get("created_at"))
-            if date is None or (prev_date and date > prev_date):
-                full = True
-            prev_date = date
-        if not full and not any(n in known for n in ids):
-            full = True
-        if not full:
-            break
-        page += 1
-        if page>1000:
-            raise RuntimeError("Pagination ceiling")
-    emitted = []
     with db:
-        for i in batch:
-            n = str(i["number"])
-            s = snapshot(i)
-            old = known.get(n)
-            # Track all issue IDs, including non-task issues, for overlap.
-            encoded = json.dumps(s,ensure_ascii=False,sort_keys=True)
-            db.execute("INSERT OR REPLACE INTO radar_seen VALUES (?,?,?)",(repo,n,encoded))
-            if s is None or not initialized:
-                continue
-            kind = None
-            if old is None:
-                kind = "new-task"
-            elif s != old:
-                kind = "task-changed"
-            if kind:
-                cursor = db.execute("INSERT INTO radar_events(repo,number,kind,seen_at,snapshot) VALUES (?,?,?,?,?)",
-                                    (repo,n,kind,now,encoded))
-                emitted.append({"id":cursor.lastrowid,"repo":repo,"number":n,"kind":kind,**s})
-        set_meta(db,"initialized:"+repo,True)
-        if full:
-            set_meta(db,key,now)
-        set_meta(db,"last_ok:"+repo,now)
-    return emitted
+        db.execute("INSERT OR REPLACE INTO monitor_meta VALUES (?,?)", (key, str(value)))
 
-def event_rows(db, after):
-    for r in db.execute("SELECT * FROM radar_events WHERE id>? ORDER BY id",(after,)):
-        yield {"id":r["id"],"repo":r["repo"],"number":r["number"],"kind":r["kind"],
-               "seen_at":r["seen_at"],**json.loads(r["snapshot"])}
-
-def run_cycle(client,db,repos,now,full=False):
-    if now < get_meta(db,"retry_at"):
+def refresh(api, db, repo, issue, clock):
+    n = str(issue["number"])
+    fp = fingerprint(issue)
+    old = db.execute("SELECT fingerprint,observed FROM monitor_snapshot WHERE repo=? AND number=?",
+                     (repo,n)).fetchone()
+    task = db.execute("SELECT status FROM tasks WHERE repo=? AND number=?", (repo,n)).fetchone()
+    if old and task and old["fingerprint"] == fp and clock - old["observed"] < RECONCILE:
         return False
-    try:
-        for repo in repos:
-            for e in poll(client,db,repo,now,full):
-                print(json.dumps(e,ensure_ascii=False),flush=True)
-    except (HTTPError,URLError,TimeoutError,ValueError,RuntimeError) as e:
-        code = getattr(e,"code",None)
-        failures = min(10,int(get_meta(db,"failures"))+1)
-        delay = min(3600, 60 * (2**(failures-1)))
-        if code == 429:
-            delay = max(300,delay,retry_after(e.headers or {},now))
-        with db:
-            set_meta(db,"failures",failures)
-            set_meta(db,"retry_at",now+delay)
-            set_meta(db,"last_error",str(e))
-        print("Monitor error; retry after %.0fs: %s"%(delay,e),file=sys.stderr,flush=True)
-        return False
+    status = radar.inspect(api, db, repo, issue)
     with db:
-        set_meta(db,"failures",0)
-        set_meta(db,"retry_at",0)
-        set_meta(db,"last_error","")
+        db.execute("INSERT OR REPLACE INTO monitor_snapshot VALUES (?,?,?,?)", (repo,n,fp,clock))
+    if not old:
+        LOG.info("DISCOVERED %s#%s | %s points | %s | %s",
+                 repo, n, radar.points(issue), status, issue.get("title",""))
+    elif task and task["status"] != status:
+        LOG.info("STATE %s#%s | %s -> %s", repo,n,task["status"],status)
     return True
 
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--db",default="monitor.sqlite3")
-    p.add_argument("--host",default=os.getenv("ATOMGIT_API_HOST","https://api.atomgit.com"))
-    p.add_argument("--repo",action="append")
-    sub=p.add_subparsers(dest="cmd",required=True)
-    w=sub.add_parser("watch"); w.add_argument("--interval",type=int,default=120)
-    o=sub.add_parser("once"); o.add_argument("--full",action="store_true")
-    e=sub.add_parser("events"); e.add_argument("--after-id",type=int,default=0)
-    sub.add_parser("status")
-    a=p.parse_args(); repos=a.repo or [DEFAULT]; db=db_open(a.db)
-    if a.cmd=="events":
-        for event in event_rows(db,a.after_id):
-            print(json.dumps(event,ensure_ascii=False))
-    elif a.cmd=="status":
-        print(json.dumps({"repos":{r:{"last_ok":get_meta(db,"last_ok:"+r),
-                                    "last_full":get_meta(db,"reconciled:"+r)}
-                                   for r in repos},
-                          "retry_at":get_meta(db,"retry_at"),
-                          "last_error":get_meta(db,"last_error",""),
-                          "latest_event":db.execute("SELECT COALESCE(MAX(id),0) FROM radar_events").fetchone()[0]},
-                         ensure_ascii=False))
-    elif a.cmd=="once":
-        return 0 if run_cycle(Client(a.host),db,repos,time.time(),a.full) else 1
-    else:
-        if a.interval<MIN_INTERVAL:
-            p.error("Minimum interval is 60 seconds")
-        client=Client(a.host)
-        while True:
-            start=time.time()
-            run_cycle(client,db,repos,start)
-            time.sleep(max(1,a.interval-(time.time()-start),
-                           get_meta(db,"retry_at")-time.time()))
+def scan_once(api, db, repos, clock=None):
+    clock = time.time() if clock is None else clock
+    changed = 0
+    for repo in repos:
+        seen = set()
+        # Fully enumerate open issues to avoid missing updates at pagination boundaries.
+        # Only changed/new/stale internship issues require comment requests.
+        for issue in api.pages(radar.path(repo), state="open", sort="updated", direction="desc"):
+            if not radar.internship(issue):
+                continue
+            n = str(issue["number"])
+            seen.add(n)
+            changed += refresh(api, db, repo, issue, clock)
+        # An absent issue might be closed or relabeled: fetch it before marking it closed.
+        for row in db.execute("SELECT number FROM tasks WHERE repo=? AND status!='closed'", (repo,)).fetchall():
+            n = row["number"]
+            if n in seen:
+                continue
+            issue = api.call(radar.path(repo)+"/"+quote(n,safe=""))
+            changed += refresh(api, db, repo, issue, clock)
+    return changed
 
-if __name__=="__main__":
+def run(api, db, repos, interval, health, once=False):
+    failures = int(get_meta(db, "failures"))
+    while True:
+        current = time.time()
+        resume = float(get_meta(db, "resume_at"))
+        if resume > current:
+            write_health(health, status="cooldown", resume_at=resume,
+                         last_success=float(get_meta(db,"last_success")), failures=failures)
+            if once:
+                return 75
+            time.sleep(min(interval, resume-current))
+            continue
+        write_health(health, status="scanning",
+                     last_success=float(get_meta(db,"last_success")), failures=failures)
+        try:
+            changed = scan_once(api, db, repos)
+        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+            failures += 1
+            cooldown = min(3600, interval * 2 ** min(failures, 6))
+            if isinstance(exc, HTTPError):
+                cooldown = max(cooldown, retry_after(exc.headers.get("Retry-After"), time.time()))
+                if exc.code in (401, 403, 429):
+                    cooldown = max(cooldown, 900)
+            resume = time.time() + cooldown
+            set_meta(db, "resume_at", resume)
+            set_meta(db, "failures", failures)
+            write_health(health, status="cooldown", resume_at=resume,
+                         last_success=float(get_meta(db,"last_success")), failures=failures)
+            LOG.warning("Scan failed: %s; next attempt after %ds", type(exc).__name__, cooldown)
+            if once:
+                return 75
+        else:
+            failures = 0
+            set_meta(db,"failures",0)
+            set_meta(db,"resume_at",0)
+            set_meta(db,"last_success",time.time())
+            write_health(health,status="healthy",last_success=float(get_meta(db,"last_success")),
+                         failures=0,changed=changed)
+            LOG.info("Scan complete; %d refreshed", changed)
+            if once:
+                return 0
+        time.sleep(interval)
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--db", default="intern.sqlite3")
+    p.add_argument("--health", default="health.json")
+    p.add_argument("--repo", action="append")
+    p.add_argument("--interval", type=int, default=120)
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--host", default=os.getenv("ATOMGIT_API_HOST","https://api.atomgit.com"))
+    a = p.parse_args()
+    if a.interval < MIN_INTERVAL:
+        p.error("interval must be at least 60 seconds")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    db = open_db(a.db)
     try:
-        sys.exit(main())
+        return run(ReadAPI(a.host), db, a.repo or [radar.DEFAULT], a.interval, a.health, a.once)
     except KeyboardInterrupt:
-        sys.exit(0)
+        return 0
+    finally:
+        db.close()
+
+if __name__ == "__main__":
+    raise SystemExit(main())

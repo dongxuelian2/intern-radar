@@ -1,18 +1,20 @@
-# Persistent monitoring
+# Lightweight discovery mode
+
+For full comment-aware monitoring and supervised deployment, see [deploy/README.md](deploy/README.md). This optional mode only discovers issue-list changes and uses fewer requests. Run only one mode on a host unless there is a specific reason to do otherwise.
 
 Python 3.10+, standard library. This entry point is independent of the existing statistics and claim CLI.
 
 ```bash
-python monitor.py once --full
-python monitor.py watch --interval 60
+python discovery.py once --full
+python discovery.py watch --interval 60
 ```
 
 The initial full scan establishes a silent baseline. Subsequent new tasks and snapshot changes are emitted as JSON lines and saved in `monitor.sqlite3`. Use the same database across restarts:
 
 ```bash
-python monitor.py status
-python monitor.py events --after-id 0
-python monitor.py once
+python discovery.py status
+python discovery.py events --after-id 0
+python discovery.py once
 ```
 
 Save the last processed event ID after delivering notifications. The monitor itself prints events and does not send a notification to ChatGPT, email, or another service. An external supervisor or dot must read the journal and deliver them. A first-page-only scan usually uses one request per repo; initial and hourly full reconciliation use all pages. If the first page has no overlap with previously seen issues, or creation dates are not descending, the monitor scans all pages. Older issue changes may be detected only during reconciliation. New task detection does not require fetching comments. A state of `check-comments` is a candidate requiring verification, not proof that a task can be claimed.
