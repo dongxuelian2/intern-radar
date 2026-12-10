@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import email.utils
+import http.client
 import json
 import os
 import sqlite3
@@ -11,15 +12,18 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from radar import DEFAULT, BLOCKED, path, points, parse
+from radar import DEFAULT, BLOCKED, NET_ERRORS, internship, path, points, parse
 
 PAGE = 100
 RECONCILE = 3600
 MIN_INTERVAL = 60
+MIN_TOKEN_INTERVAL = 30
 
 def db_open(filename):
     db = sqlite3.connect(filename, timeout=20)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("PRAGMA journal_mode=WAL")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS radar_seen(
         repo TEXT, number TEXT, snapshot TEXT NOT NULL,
@@ -44,12 +48,12 @@ def snapshot(i):
                  for x in (i.get("labels") or [])})
     # Existing parser expects a non-null label array.
     p = points(dict(i, labels=ls))
-    relevant = p is not None or "intern" in ls or any(x.startswith("intern-task-") for x in ls) or "开源实习" in (i.get("title") or "")
+    relevant = internship(dict(i, labels=ls))
     if not relevant:
         return None
     if i.get("state") != "open":
         state = "not-open"
-    elif set(ls) & BLOCKED or i.get("assignee") or i.get("assignees"):
+    elif set(ls) & BLOCKED:
         state = "occupied-indicator"
     else:
         state = "check-comments"
@@ -68,15 +72,19 @@ def retry_after(headers, now):
             return 0
 
 class Client:
-    def __init__(self, host):
+    def __init__(self, host, delay=0.5):
         self.host = host.rstrip("/") + "/api/v5"
         self.token = os.getenv("ATOMGIT_TOKEN")
+        self.delay = delay
+        self.last = 0
     def page(self, repo, n):
         q = urlencode({"state":"all", "sort":"created", "direction":"desc",
                        "page":n, "per_page":PAGE})
         headers = {"Accept":"application/json","User-Agent":"intern-radar-monitor/0.2"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
+        time.sleep(max(0, self.delay - (time.monotonic() - self.last)))
+        self.last = time.monotonic()
         with urlopen(Request(self.host + path(repo) + "?" + q, headers=headers),timeout=25) as r:
             items = json.load(r)
         if not isinstance(items,list) or any(not isinstance(i,dict) or i.get("number") is None for i in items):
@@ -153,12 +161,12 @@ def run_cycle(client,db,repos,now,full=False):
         for repo in repos:
             for e in poll(client,db,repo,now,full):
                 print(json.dumps(e,ensure_ascii=False),flush=True)
-    except (HTTPError,URLError,TimeoutError,ValueError,RuntimeError) as e:
+    except (*NET_ERRORS,ValueError,RuntimeError) as e:
         code = getattr(e,"code",None)
         failures = min(10,int(get_meta(db,"failures"))+1)
         delay = min(3600, 60 * (2**(failures-1)))
         if code == 429:
-            delay = max(300,delay,retry_after(e.headers or {},now))
+            delay = max(300,delay,retry_after(getattr(e,"headers",None) or {},now))
         with db:
             set_meta(db,"failures",failures)
             set_meta(db,"retry_at",now+delay)
@@ -196,8 +204,9 @@ def main():
     elif a.cmd=="once":
         return 0 if run_cycle(Client(a.host),db,repos,time.time(),a.full) else 1
     else:
-        if a.interval<MIN_INTERVAL:
-            p.error("Minimum interval is 60 seconds")
+        min_int=MIN_TOKEN_INTERVAL if os.getenv("ATOMGIT_TOKEN") else MIN_INTERVAL
+        if a.interval<min_int:
+            p.error(f"Minimum interval is {min_int} seconds")
         client=Client(a.host)
         while True:
             start=time.time()

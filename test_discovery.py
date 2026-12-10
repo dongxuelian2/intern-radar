@@ -1,6 +1,7 @@
+import http.client
 import unittest
 from urllib.error import HTTPError
-from discovery import db_open, poll, event_rows, get_meta, run_cycle, retry_after
+from discovery import db_open, poll, event_rows, get_meta, run_cycle, retry_after, snapshot
 
 REPO = "openeuler/opensource-intern"
 def issue(n, labels=None, state="open"):
@@ -17,6 +18,10 @@ class Fake:
 class Limited:
     def page(self,repo,n):
         raise HTTPError("https://api.atomgit.com",429,"limit",{"Retry-After":"900"},None)
+
+class Disconnected:
+    def page(self,repo,n):
+        raise http.client.RemoteDisconnected("closed")
 
 class Tests(unittest.TestCase):
     def setUp(self): self.db=db_open(":memory:")
@@ -37,6 +42,13 @@ class Tests(unittest.TestCase):
         event=poll(Fake({1:[issue(1)]}),self.db,REPO,10060)[0]
         self.assertEqual(event["state"],"check-comments")
         self.assertEqual(event["kind"],"task-changed")
+    def test_mentor_assignee_and_non_intern_filter(self):
+        i=issue(1)
+        i["assignee"]={"login":"mentor"}
+        i["assignees"]=[{"login":"mentor"}]
+        self.assertEqual(snapshot(i)["state"],"check-comments")
+        non_intern={"number":"99","title":"Fix bug","body":"任务积分：10分","labels":[],"state":"open","comments":0}
+        self.assertIsNone(snapshot(non_intern))
     def test_no_overlap_catchup(self):
         poll(Fake({1:[issue(1)]}),self.db,REPO,10000)
         api=Fake({1:[issue(3)],2:[issue(2),issue(1)]})
@@ -54,6 +66,9 @@ class Tests(unittest.TestCase):
         api=Fake({})
         self.assertFalse(run_cycle(api,self.db,[REPO],10060))
         self.assertEqual(api.calls,[])
+    def test_remote_disconnected_persisted(self):
+        self.assertFalse(run_cycle(Disconnected(),self.db,[REPO],10000))
+        self.assertEqual(get_meta(self.db,"retry_at"),10060)
     def test_retry_http_date(self):
         self.assertEqual(retry_after({"Retry-After":"Thu, 01 Jan 1970 00:10:00 GMT"},100),500)
     def test_pagination_failure_is_atomic(self):

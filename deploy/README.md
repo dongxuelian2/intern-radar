@@ -1,6 +1,29 @@
 # Long-running read-only monitor (Linux)
 
-This deployment never sends claim requests. It uses the existing task database schema, stores a snapshot for each issue, checks comments only for new/changed issues or hourly reconciliation, and persists retry cooldowns across restarts. The default poll period is 120 seconds, minimum 60 seconds. The actual period includes scan duration. A 429/401/403 waits at least 15 minutes and honors Retry-After; transient failures use bounded exponential backoff. Do not run multiple monitors against the same database. Do not use a restart to bypass API rate limits.
+This deployment never sends claim requests. It uses the existing task database schema, stores a snapshot for each issue, checks comments only for new/changed issues or hourly reconciliation (throttled across cycles), and persists retry cooldowns and durable events across restarts. The default poll period is 120 seconds (minimum 60 seconds anonymous, or 30 seconds when `ATOMGIT_TOKEN` is set). The actual period includes scan duration. A 429/401/403 waits at least 15 minutes and honors Retry-After; transient network failures use bounded exponential backoff. Do not run multiple monitors against the same database. Do not use a restart to bypass API rate limits.
+
+## Cloud Linux / gptdot Agent Supervision
+
+For a Linux cloud host without systemd where an external agent (such as gptdot) monitors liveness, restarts the process if terminated, and reads durable events to notify you:
+
+1. Configure a read-only AtomGit token (recommended to avoid shared anonymous `p_repoRobot` 429 limits and enable 30s polling):
+   ```bash
+   mkdir -p ~/.local/state/intern-radar ~/.config/intern-radar
+   chmod 700 ~/.local/state/intern-radar ~/.config/intern-radar
+   printf 'ATOMGIT_TOKEN=YOUR_READONLY_TOKEN\n' > ~/.config/intern-radar/env
+   chmod 600 ~/.config/intern-radar/env
+   ```
+2. Run an initial baseline scan, then start `supervise.py` (which loads `~/.config/intern-radar/env` automatically and writes `~/.local/state/intern-radar/supervisor.pid`):
+   ```bash
+   python3 monitor.py --once --db ~/.local/state/intern-radar/tasks.sqlite3 --health ~/.local/state/intern-radar/health.json
+   python3 supervise.py --interval 30
+   ```
+3. Check health/status and consume durable events without missing anything across restarts:
+   ```bash
+   python3 monitor.py --db ~/.local/state/intern-radar/tasks.sqlite3 --health ~/.local/state/intern-radar/health.json --status
+   python3 monitor.py --db ~/.local/state/intern-radar/tasks.sqlite3 --events-after 0
+   ```
+   Save the highest returned `id` after delivering a notification and pass it as `--events-after <last_id>` on subsequent checks.
 
 ## User systemd service
 
