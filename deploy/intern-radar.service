@@ -1,0 +1,16 @@
+[Unit]
+Description=Intern Radar read-only monitor
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/intern-radar
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-%h/.config/intern-radar/env
+ExecStart=/usr/bin/env python3 %h/intern-radar/monitor.py --interval 120 --db %h/.local/state/intern-radar/tasks.sqlite3 --health %h/.local/state/intern-radar/health.json
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
