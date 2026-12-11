@@ -53,3 +53,18 @@ python -m unittest -q
 ## Long-running monitoring
 
 See [deployment guide](deploy/README.md) for incremental read-only monitoring, persistent rate-limit cooldowns, health checks, and Linux process supervision.
+
+## Cloudflare Workers 全天候部署（免费套餐）
+
+如果希望免常驻服务器部署只读监控，可使用 [`worker/`](worker/README.md) 中的 TypeScript + SQLite-backed Durable Objects + Alarm + 低频 Cron 看门狗实现（保留上述 Python 全部统计、测试与 Linux 部署能力）：
+
+```bash
+cd worker
+npm ci
+npm run typecheck && npm test
+npx wrangler login
+openssl rand -hex 32 | npx wrangler secret put ADMIN_TOKEN
+npx wrangler deploy
+```
+
+详细配置、管理接口（`/health`、`/status`、`/tasks`、`/events`、`/stats`、`/config`、`/start`、`/stop`、`/export`）与免费额度估算见 [worker/README.md](worker/README.md)。

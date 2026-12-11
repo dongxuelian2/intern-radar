@@ -14,3 +14,8 @@ health.json
 health.json.tmp
 supervisor.lock
 *.log
+
+worker/node_modules/
+worker/.wrangler/
+worker/dist/
+worker/.dev.vars

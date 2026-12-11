@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "intern-radar-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MONITOR_DO",
+        "class_name": "MonitorDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MonitorDurableObject"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    "DEFAULT_REPOS": "openeuler/opensource-intern",
+    "DEFAULT_INTERVAL_SEC": "120",
+    "ATOMGIT_API_HOST": "https://api.atomgit.com"
+  }
+}

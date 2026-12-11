@@ -1,0 +1,413 @@
+[
+  {
+    "name": "basic_available",
+    "issue": {
+      "number": "160",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "available",
+      "events": []
+    }
+  },
+  {
+    "name": "unknown_points_title_and_body_number",
+    "issue": {
+      "number": "161",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "实现10个功能",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": null,
+      "internship": true,
+      "status": "available",
+      "events": []
+    }
+  },
+  {
+    "name": "points_from_label_fallback",
+    "issue": {
+      "number": "162",
+      "state": "open",
+      "title": "普通标题",
+      "body": "无分值正文",
+      "labels": [{ "name": "intern" }, { "name": "intern-task-30" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 30,
+      "internship": true,
+      "status": "uncertain",
+      "events": []
+    }
+  },
+  {
+    "name": "mentor_preassigned_stays_available",
+    "issue": {
+      "number": "192",
+      "state": "open",
+      "title": "【轻舟】【开源实习】测试",
+      "body": "【任务分值】 20分",
+      "labels": [{ "name": "intern" }],
+      "assignee": { "login": "mentor1" },
+      "assignees": [{ "login": "mentor1" }, { "login": "mentor2" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 20,
+      "internship": true,
+      "status": "available",
+      "events": []
+    }
+  },
+  {
+    "name": "unqualified_rejected_stays_available",
+    "issue": {
+      "number": "163",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "/intern-assign",
+        "user": { "login": "student1" },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      },
+      {
+        "body": "[@student1](https://atomgit.com/student1) , 您还未通过开源实习资格申请, 无法领取此任务",
+        "user": { "login": "openeuler-ci-bot" },
+        "created_at": "2026-07-26T02:00:01+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "available",
+      "events": [
+        ["attempt", "2026-07-26T02:00:00+00:00"],
+        ["rejected", "2026-07-26T02:00:01+00:00"]
+      ]
+    }
+  },
+  {
+    "name": "bot_occupied_reply_uncertain",
+    "issue": {
+      "number": "164",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "/intern-assign",
+        "user": { "login": "student2" },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      },
+      {
+        "body": "[@student2](https://atomgit.com/student2) , 您无法认领此任务, 已被他人认领.",
+        "user": { "login": "openeuler-ci-bot" },
+        "created_at": "2026-07-26T02:00:01+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "uncertain",
+      "events": [
+        ["attempt", "2026-07-26T02:00:00+00:00"],
+        ["occupied", "2026-07-26T02:00:01+00:00"]
+      ]
+    }
+  },
+  {
+    "name": "reserved_label",
+    "issue": {
+      "number": "165",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": ["intern", "intern-task-assign"],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "reserved",
+      "events": []
+    }
+  },
+  {
+    "name": "approved_label",
+    "issue": {
+      "number": "166",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": ["intern", "intern-task-assigned"],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "approved",
+      "events": []
+    }
+  },
+  {
+    "name": "review_label_typo",
+    "issue": {
+      "number": "167",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": ["intern", "intern-task-rewiew"],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "review",
+      "events": []
+    }
+  },
+  {
+    "name": "bot_reserved_without_label_uncertain",
+    "issue": {
+      "number": "168",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "感谢您认领此任务, 请及时跟导师沟通",
+        "user": { "login": "openeuler-ci-bot" },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "uncertain",
+      "events": [["reserved", "2026-07-26T02:00:00+00:00"]]
+    }
+  },
+  {
+    "name": "attempt_only_uncertain",
+    "issue": {
+      "number": "169",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "/intern-assign",
+        "user": { "login": "student" },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "uncertain",
+      "events": [["attempt", "2026-07-26T02:00:00+00:00"]]
+    }
+  },
+  {
+    "name": "native_bot_release_restores_available",
+    "issue": {
+      "number": "170",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "感谢您认领此任务",
+        "user": { "login": "openeuler-ci-bot" },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      },
+      {
+        "body": "任务已释放",
+        "user": { "login": "openeuler-ci-bot" },
+        "created_at": "2026-07-26T02:01:00+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "available",
+      "events": [
+        ["reserved", "2026-07-26T02:00:00+00:00"],
+        ["released", "2026-07-26T02:01:00+00:00"]
+      ]
+    }
+  },
+  {
+    "name": "closed_issue",
+    "issue": {
+      "number": "171",
+      "state": "closed",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "closed",
+      "events": []
+    }
+  },
+  {
+    "name": "migrated_bot_comments_closed_done",
+    "issue": {
+      "number": "172",
+      "state": "closed",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗50分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2024-01-15T10:00:00+08:00",
+      "updated_at": "2024-07-08T15:40:36+08:00"
+    },
+    "comments": [
+      {
+        "body": "@user1 , 感谢您认领此任务, 请及时跟导师沟通",
+        "created_at": "2024-01-15T11:13:25+08:00"
+      },
+      {
+        "body": "@user1 , 恭喜您已成功领取该任务, 请及时处理任务",
+        "created_at": "2024-01-15T11:15:07+08:00"
+      },
+      {
+        "body": "@user1 , 恭喜您提交的任务成果已通过导师审核, 已获得 50 积分, 谢谢您的参与.",
+        "created_at": "2024-07-08T15:40:36+08:00"
+      }
+    ],
+    "expected": {
+      "points": 50,
+      "internship": true,
+      "status": "closed",
+      "events": [
+        ["reserved", "2024-01-15T11:13:25+08:00"],
+        ["approved", "2024-01-15T11:15:07+08:00"],
+        ["done", "2024-07-08T15:40:36+08:00"]
+      ]
+    }
+  },
+  {
+    "name": "migrated_release_does_not_open_issue",
+    "issue": {
+      "number": "173",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2024-01-15T10:00:00+08:00",
+      "updated_at": "2024-01-16T11:13:25+08:00"
+    },
+    "comments": [
+      {
+        "body": "@user1 , 感谢您认领此任务",
+        "created_at": "2024-01-15T11:13:25+08:00"
+      },
+      {
+        "body": "@user1 , 任务已释放",
+        "created_at": "2024-01-16T11:13:25+08:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "uncertain",
+      "events": [["reserved", "2024-01-15T11:13:25+08:00"]]
+    }
+  },
+  {
+    "name": "none_user_login_attempt",
+    "issue": {
+      "number": "174",
+      "state": "open",
+      "title": "〖开源实习〗测试",
+      "body": "〖任务分值〗10分",
+      "labels": [{ "name": "intern" }],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [
+      {
+        "body": "/intern-assign",
+        "user": { "login": null },
+        "created_at": "2026-07-26T02:00:00+00:00"
+      }
+    ],
+    "expected": {
+      "points": 10,
+      "internship": true,
+      "status": "uncertain",
+      "events": [["attempt", "2026-07-26T02:00:00+00:00"]]
+    }
+  },
+  {
+    "name": "non_intern_issue_filtered",
+    "issue": {
+      "number": "175",
+      "state": "open",
+      "title": "Fix typo in README",
+      "body": "任务积分：10分",
+      "labels": ["bug"],
+      "created_at": "2026-07-26T02:00:00+00:00",
+      "updated_at": "2026-07-26T02:00:00+00:00"
+    },
+    "comments": [],
+    "expected": {
+      "points": 10,
+      "internship": false,
+      "status": "available",
+      "events": []
+    }
+  }
+]
