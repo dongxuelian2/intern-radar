@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """openEuler internship issue tracker. Python 3.10+, standard library only."""
-import argparse, csv, datetime as dt, json, os, re, sqlite3, statistics, sys, time
+import argparse, csv, datetime as dt, http.client, json, os, re, sqlite3, statistics, sys, time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -10,6 +10,7 @@ UTC = dt.timezone.utc
 BOT = 'openeuler-ci-bot'
 DEFAULT = 'openeuler/opensource-intern'
 BLOCKED = {'intern-task-assign','intern-task-assigned','intern-task-rewiew','intern-task-review','intern-task-done','intern-task-completed'}
+NET_ERRORS = (OSError, http.client.HTTPException)
 
 def now(): return dt.datetime.now(UTC).isoformat()
 def parse(s):
@@ -18,6 +19,15 @@ def parse(s):
         x = dt.datetime.fromisoformat(s.replace('Z','+00:00'))
         return x if x.tzinfo else None
     except (ValueError, AttributeError): return None
+
+def parse_since(s):
+    if not s: return None
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', s.strip()):
+        d = dt.date.fromisoformat(s.strip())
+        return dt.datetime(d.year, d.month, d.day, tzinfo=UTC)
+    x = parse(s.strip())
+    if not x: raise ValueError(f'Invalid --since timestamp (use YYYY-MM-DD or ISO 8601 with timezone): {s}')
+    return x
 
 def path(repo):
     owner, name = repo.rsplit('/',1)
@@ -38,8 +48,8 @@ class API:
                     return json.load(r)
             except HTTPError as e:
                 if body is not None or e.code not in (429,500,502,503,504) or attempt==3: raise
-                retry=e.headers.get('Retry-After',''); time.sleep(max(2**(attempt+1),int(retry) if retry.isdigit() else 0))
-            except (URLError,TimeoutError):
+                retry=(getattr(e,'headers',None) or {}).get('Retry-After',''); time.sleep(max(2**(attempt+1),int(retry) if str(retry).isdigit() else 0))
+            except NET_ERRORS:
                 if body is not None or attempt==3: raise
                 time.sleep(2**(attempt+1))
     def pages(self,p,**params):
@@ -70,22 +80,31 @@ def internship(i):
 def classify(i,comments):
     events=[]
     for c in sorted(comments,key=lambda c:parse(c.get('created_at')) or dt.datetime.min.replace(tzinfo=UTC)):
-        b=(c.get('body') or '').strip(); u=(c.get('user') or {}).get('login') or ''; t=c.get('created_at')
+        b=(c.get('body') or '').strip(); user=c.get('user'); u=(user.get('login') if isinstance(user,dict) else '') or ''; t=c.get('created_at')
         if not parse(t): continue
-        if u.lower()==BOT:
+        is_native_bot=u.lower()==BOT
+        is_migrated_bot=(not user) and bool(re.match(r'^\[?@[^\s\],]+(?:\]\([^)]+\))?\s*,',b))
+        if is_native_bot or is_migrated_bot:
             if '感谢您认领此任务' in b: events.append(('reserved',t))
             elif '成功领取该任务' in b: events.append(('approved',t))
             elif re.search(r'已获得\s*\d+\s*积分',b): events.append(('done',t))
-            elif re.search(r'任务(?:已|被|已被)?释放|重新开放认领|取消认领成功|成功取消认领',b): events.append(('released',t))
+            elif re.search(r'任务(?:已|被|已被)?释放|重新开放认领|取消认领成功|成功取消认领',b):
+                if is_native_bot or i.get('state')!='open': events.append(('released',t))
+            elif is_native_bot and '还未通过开源实习资格申请' in b: events.append(('rejected',t))
+            elif is_native_bot and '已被他人认领' in b: events.append(('occupied',t))
         elif re.fullmatch(r'/intern-assign',b,re.I): events.append(('attempt',t))
-    ls=labels(i); last=next((e[0] for e in reversed(events) if e[0]!='attempt'),None)
+    ls=labels(i); last=next((e[0] for e in reversed(events) if e[0] not in ('attempt','rejected')),None)
+    pending_attempt=False
+    for kind,_ in events:
+        if kind=='attempt': pending_attempt=True
+        elif kind in ('rejected','released'): pending_attempt=False
     if i.get('state')!='open': status='closed'
     elif ls & {'intern-task-rewiew','intern-task-review','intern-task-done','intern-task-completed'}: status='review'
     elif 'intern-task-assigned' in ls: status='approved'
     elif 'intern-task-assign' in ls: status='reserved'
-    elif last in ('reserved','approved','done') or i.get('assignee') or i.get('assignees'): status='uncertain'
+    elif last in ('reserved','approved','done','occupied'): status='uncertain'
     elif any(x.startswith('intern-task-') for x in ls): status='uncertain'
-    elif last=='released' or not any(e[0]=='attempt' for e in events): status='available'
+    elif not pending_attempt: status='available'
     else: status='uncertain'
     return status,events
 
@@ -124,21 +143,52 @@ def scan(api,db,repos,history=False,since=None):
                 i=api.call(path(repo)+'/'+quote(n,safe=''))
                 inspect(api,db,repo,i)
 
-def stats(db):
+def pct(vals, q):
+    if not vals: return None
+    if len(vals)==1: return vals[0]
+    pos=q*(len(vals)-1); lo=int(pos); hi=min(lo+1,len(vals)-1); frac=pos-lo
+    return vals[lo]+(vals[hi]-vals[lo])*frac
+
+def deltas(rows, field):
+    vals=[]
+    for r in rows:
+        a,b=parse(r['created']),parse(r[field])
+        if a and b and b>=a: vals.append((b-a).total_seconds()/3600)
+    vals.sort()
+    return vals
+
+def stats(db, since=None):
+    cutoff=parse_since(since)
+    all_rows=[]
+    for r in db.execute('SELECT * FROM tasks'):
+        d=parse(r['created'])
+        if cutoff and (not d or d<cutoff): continue
+        all_rows.append(r)
     groups=defaultdict(list)
-    for r in db.execute('SELECT * FROM tasks'): groups[r['points']].append(r)
-    print('points | tasks | available | reserved/approved evidence | median first request(h) | median first reserve(h) | median first approval(h) | median award(h)')
-    for p,rows in sorted(groups.items(),key=lambda x:(x[0] is None,x[0] or 0)):
-        def med(field):
-            vals=[]
-            for r in rows:
-                a,b=parse(r['created']),parse(r[field])
-                if a and b and b>=a: vals.append((b-a).total_seconds()/3600)
-            return f'{statistics.median(vals):.2f} (n={len(vals)})' if vals else 'NA'
-        print(f'{p if p is not None else "unknown"} | {len(rows)} | {sum(r["status"]=="available" for r in rows)} | {sum(bool(r["first_reserved"] or r["first_approved"]) for r in rows)} | '+ ' | '.join(med(k) for k in ('first_attempt','first_reserved','first_approved','done')))
-    print('Medians use observed bot events only (except first request); missing/censored cases are not zero.')
+    for r in all_rows: groups[r['points']].append(r)
+    tiers=sorted(groups.items(),key=lambda x:(x[0] is None,x[0] or 0))
+    known_rows=[r for r in all_rows if r['points'] is not None]
+    if known_rows: tiers.append(('ALL', known_rows))
+    print('points | tasks | avail | claimed | reserve mean/med(h) | approve mean/med(h) | attempt mean/med(h) | award mean/med(h)')
+    for p,rows in tiers:
+        def mm(field):
+            vals=deltas(rows,field)
+            return f'{statistics.mean(vals):.2f}/{statistics.median(vals):.2f} (n={len(vals)})' if vals else 'NA'
+        label=p if p is not None else 'unknown'
+        print(f'{label} | {len(rows)} | {sum(r["status"]=="available" for r in rows)} | {sum(bool(r["first_reserved"] or r["first_approved"]) for r in rows)} | '+' | '.join(mm(k) for k in ('first_reserved','first_approved','first_attempt','done')))
+    print('\nTime-to-reserve distribution (first_reserved - created):')
+    print('points | n | <=10m | <=1h | <=24h | >24h | min(h) | p25(h) | med(h) | p75(h) | max(h) | mean(h)')
+    for p,rows in tiers:
+        vals=deltas(rows,'first_reserved'); n=len(vals); label=p if p is not None else 'unknown'
+        if not n:
+            print(f'{label} | 0 | NA | NA | NA | NA | NA | NA | NA | NA | NA | NA')
+            continue
+        b10=sum(v<=10/60 for v in vals); b1h=sum(v<=1.0 for v in vals); b24=sum(v<=24.0 for v in vals); bgt=sum(v>24.0 for v in vals)
+        fmt=lambda c:f'{c} ({c*100/n:.0f}%)'
+        print(f'{label} | {n} | {fmt(b10)} | {fmt(b1h)} | {fmt(b24)} | {fmt(bgt)} | {vals[0]:.2f} | {pct(vals,0.25):.2f} | {statistics.median(vals):.2f} | {pct(vals,0.75):.2f} | {vals[-1]:.2f} | {statistics.mean(vals):.2f}')
+    print('Stats use observed bot events only (except first request); missing/censored cases are not zero, and mean is sensitive to long-tail outliers.')
     weekly=defaultdict(lambda:[0,0])
-    for r in db.execute('SELECT created,points FROM tasks'):
+    for r in all_rows:
         d=parse(r['created'])
         if d:
             y,w,_=d.astimezone(UTC).isocalendar(); k=(y,w,r['points']); weekly[k][0]+=1; weekly[k][1]+=r['points'] or 0
@@ -162,7 +212,7 @@ def claim(api,db,repo,n,execute):
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--db',default='intern.sqlite3'); p.add_argument('--host',default=os.getenv('ATOMGIT_API_HOST','https://api.atomgit.com')); p.add_argument('--repo',action='append',help='owner/repo, repeatable'); s=p.add_subparsers(dest='cmd',required=True)
     b=s.add_parser('backfill'); b.add_argument('--since',help='ISO 8601 creation date, optional')
-    s.add_parser('scan'); w=s.add_parser('watch'); w.add_argument('--interval',type=int,default=120); w.add_argument('--auto-claim',action='store_true',help='Submit at most one matching claim then exit; only with program permission'); w.add_argument('--keyword',action='append',default=[],help='Required title substring for auto-claim; repeat for alternatives'); w.add_argument('--min-points',type=int,default=0); s.add_parser('stats'); l=s.add_parser('list'); l.add_argument('--min-points',type=int,default=0); e=s.add_parser('export'); e.add_argument('file'); c=s.add_parser('claim'); c.add_argument('issue',help='owner/repo#number'); c.add_argument('--execute',action='store_true')
+    s.add_parser('scan'); w=s.add_parser('watch'); w.add_argument('--interval',type=int,default=120); w.add_argument('--auto-claim',action='store_true',help='Submit at most one matching claim then exit; only with program permission'); w.add_argument('--keyword',action='append',default=[],help='Required title substring for auto-claim; repeat for alternatives'); w.add_argument('--min-points',type=int,default=0); st=s.add_parser('stats'); st.add_argument('--since',help='Filter tasks created on/after ISO date or datetime'); l=s.add_parser('list'); l.add_argument('--min-points',type=int,default=0); e=s.add_parser('export'); e.add_argument('file'); c=s.add_parser('claim'); c.add_argument('issue',help='owner/repo#number'); c.add_argument('--execute',action='store_true')
     a=p.parse_args(); db=db_open(a.db); api=API(a.host); repos=a.repo or [DEFAULT]
     if a.cmd=='backfill': scan(api,db,repos,True,a.since)
     elif a.cmd=='scan': scan(api,db,repos)
@@ -171,7 +221,7 @@ def main():
         if a.auto_claim and (not a.keyword or a.min_points<=0 or not api.token): p.error('--auto-claim requires --keyword, positive --min-points and ATOMGIT_TOKEN')
         while True:
             try: scan(api,db,repos)
-            except (HTTPError,URLError,TimeoutError,ValueError,RuntimeError) as ex: print('Scan failed:',ex,file=sys.stderr,flush=True)
+            except (*NET_ERRORS,ValueError,RuntimeError) as ex: print('Scan failed:',ex,file=sys.stderr,flush=True)
             else:
                 if a.auto_claim:
                     candidates=db.execute("SELECT * FROM tasks WHERE status='available' AND points>=? AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.repo=tasks.repo AND c.number=tasks.number) ORDER BY points DESC, created DESC",(a.min_points,))
@@ -180,7 +230,7 @@ def main():
                             claim(api,db,r['repo'],r['number'],True)
                             return
             time.sleep(a.interval)
-    elif a.cmd=='stats': stats(db)
+    elif a.cmd=='stats': stats(db, a.since)
     elif a.cmd=='list':
         for r in db.execute("SELECT * FROM tasks WHERE status='available' AND (points>=? OR (?=0 AND points IS NULL)) ORDER BY points DESC,created DESC",(a.min_points,a.min_points)):
             print(f'{r["points"]} pts | {r["repo"]}#{r["number"]} | {r["title"]} | {r["url"]}')
@@ -194,4 +244,4 @@ def main():
 if __name__=='__main__':
     try: main()
     except KeyboardInterrupt: sys.exit(0)
-    except (HTTPError,URLError,TimeoutError,ValueError,RuntimeError) as e: sys.exit(f'Error: {e}')
+    except (*NET_ERRORS,ValueError,RuntimeError) as e: sys.exit(f'Error: {e}')

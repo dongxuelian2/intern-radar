@@ -7,6 +7,7 @@ openEuler 实习任务统计、监控和认领 CLI。Python 3.10+，仅标准库
 ```bash
 python radar.py backfill
 python radar.py stats
+python radar.py stats --since 2026-01-01
 python radar.py list --min-points 10
 python radar.py export tasks.csv
 python radar.py watch --interval 120
@@ -47,7 +48,7 @@ API 文档：https://atomgit-api-doc.atomgit.com/
 python -m unittest -q
 ```
 
-11 个本地模拟测试。尚未联通真实 API 执行端到端测试，也未使用账户实际提交评论。未识别的机器人状态或标签保守标记为 uncertain；分值不明确记为 unknown。统计包含已观测事件中位数，未校正右删失，不能直接视为整体认领时间分布。当前监控为终端输出，没有远程通知或系统后台服务。默认间隔 120 秒，每次请求至少间隔 0.5 秒，读请求遇限流或临时故障退避，平台实际限额尚未核实。
+本地模拟单元测试覆盖 `radar.py`、`monitor.py` 与 `discovery.py`（通过 `python -m unittest -v` 运行）。未识别的机器人状态或标签保守标记为 uncertain；分值不明确记为 unknown。统计包含均值、中位数及耗时分布，未校正右删失，不能直接视为整体认领时间分布。监控默认间隔 120 秒（匿名最低 60 秒；配置只读 `ATOMGIT_TOKEN` 后可降至 30 秒），每次请求至少间隔 0.5 秒，读请求遇限流或临时故障退避；`monitor.py` 额外持久化 `monitor_events` 事件表，可通过 `--events-after <id>` 与 `--status` 供外部守护/通知程序消费。
 
 ## Long-running monitoring
 
