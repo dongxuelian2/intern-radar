@@ -108,6 +108,44 @@ it("recognizes bilingual points and keeps concurrent claimants distinct", () => 
   expect(classifyIssue(issue("1"), cs).status).toBe("uncertain");
   expect(classifyIssue(issue("1"), cs.slice(1)).status).toBe("available");
 });
+it("filters setup guides even if tagged and previously tracked", async () => {
+  list = [issue("136")];
+  await req("/config", { repos: [repo] });
+  await req("/start?run_now=1", {});
+  list[0]!.title = "【开源实习】openEuler 操作系统安装指导手册";
+  await req("/start?run_now=1", {});
+  const panel = await SELF.fetch("https://worker.test/panel", {
+    headers: { Authorization: "Bearer " + env.ADMIN_TOKEN },
+  });
+  expect((await panel.json<{ tasks: unknown[] }>()).tasks).toEqual([]);
+  net.use(http.get(url + "/136", () => HttpResponse.json(list[0])));
+  await inStore(async (a) => {
+    expect(await a.attempt(client(), { repo, number: "136" }, REPOS)).toBe("skip");
+  });
+  expect(posts).toEqual([]);
+});
+it("checks a wildcard match before scanning the next issue, once only", async () => {
+  await req("/config", { repos: [repo] });
+  await req("/start?run_now=1", {});
+  const observed: string[][] = [];
+  net.use(
+    http.get(base + "/user", () => HttpResponse.json({ login: user })),
+    http.get(url + "/8/comments", () => {
+      observed.push([...posts]);
+      return HttpResponse.json([]);
+    }),
+  );
+  await runInDurableObject(stub(), async (instance, state) => {
+    const claims = new Claims(state.storage.sql, config);
+    Object.assign(instance, { claims });
+    claims.arm("*", 1);
+    list = [issue("7"), issue("8")];
+    expect((await instance.executeScan(Date.now())).status).toBe("ok");
+    expect(claims.claim?.state).toBe("posted");
+  });
+  expect(observed).toEqual([["7"]]);
+  expect(posts).toEqual(["7"]);
+});
 it("blocks mismatched login, unrelated repos and stale claims", async () => {
   await inStore(async (a, sql) => {
     const wrong = new Claims(sql, { ...config, EXPECTED_LOGIN: "other" });

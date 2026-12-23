@@ -1,4 +1,4 @@
-import { Claims, HOST, REPOS } from "./claims";
+import { Claims, HOST, REPOS, isTaskIssue } from "./claims";
 import { notify } from "./notify";
 import { DurableObject } from "cloudflare:workers";
 import { AtomGitClient, AtomGitError } from "./atomgit";
@@ -7,7 +7,6 @@ import {
   DEFAULT_REPO,
   extractLabels,
   extractPoints,
-  isInternshipIssue,
   issueFingerprint,
 } from "./classifier";
 import {
@@ -352,6 +351,8 @@ export class MonitorDurableObject extends DurableObject<Env> {
         ...config.repos.slice(0, start),
       ];
       let partialError: unknown;
+      // Unfinished claim checks must not be starved by backfills.
+      if (this.claims.ready) await this.claims.tick(client, config.repos);
       for (const repo of order) {
         try {
           const repoRes = await this.scanRepo(client, repo, config, nowMs);
@@ -366,13 +367,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
           partialError = e;
         }
       }
-      // Do not delay a time-sensitive claim waiting for an optional push service.
-      const push = notify(sql, this.env.NTFY_TOPIC);
-      try {
-        if (client.hasBudget(4)) await this.claims.tick(client, config.repos);
-      } finally {
-        await push;
-      }
+      await notify(sql, this.env.NTFY_TOPIC);
       if (partialError) throw partialError;
 
       const durationMs = Date.now() - startWall;
@@ -596,13 +591,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
 
     for (const issue of openIssues) {
       if (!/^[A-Za-z0-9_-]+$/.test(String(issue.number))) continue;
-      if (
-        issue.pull_request ||
-        !isInternshipIssue(issue) ||
-        /测试任务说明|实习测试任务指南|任务列表|实习报名|开源共建任务池/.test(
-          issue.title ?? "",
-        )
-      ) {
+      if (!isTaskIssue(issue)) {
         if (
           knownMap.has(String(issue.number)) &&
           knownMap.get(String(issue.number))?.last_status !== "non-intern"
@@ -684,7 +673,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
           throw err;
         }
 
-        if (!isInternshipIssue(fetchedIssue)) {
+        if (!isTaskIssue(fetchedIssue)) {
           this.markTerminalStatus(repo, row.number, "non-intern", nowMs);
           continue;
         }
@@ -833,13 +822,23 @@ export class MonitorDurableObject extends DurableObject<Env> {
       eventKind = status === "available" ? "became-available" : "state-changed";
     }
 
-    commitTaskAndEvent(this.ctx.storage, {
+    const eventId = commitTaskAndEvent(this.ctx.storage, {
       task,
       fingerprint: fp,
       observedAt: nowMs,
       event: eventKind ? { kind: eventKind, prevStatus } : null,
     });
 
+    // Revalidate immediately before the rest of this page or the next repo.
+    if (
+      eventId !== null &&
+      status === "available" &&
+      (eventKind === "new-task" || eventKind === "became-available") &&
+      this.claims.ready && this.claims.rule && !this.claims.claim &&
+      client.hasBudget(4)
+    ) {
+      await this.claims.tick(client, this.loadConfig().repos);
+    }
     return true;
   }
 

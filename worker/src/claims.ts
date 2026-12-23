@@ -45,16 +45,22 @@ export function taskUrl(t: Target) {
   return "https://atomgit.com/" + t.repo + "/issues/" + t.number;
 }
 
-export function eligible(i: AtomGitIssue) {
+export function isTaskIssue(i: AtomGitIssue) {
   return (
-    i.state === "open" &&
     !i.pull_request &&
     isInternshipIssue(i) &&
-    !/测试任务说明|实习测试任务指南|任务列表|实习报名|开源共建任务池/.test(
+    !/测试任务说明|实习测试任务指南|任务列表|实习报名|开源共建任务池|操作系统安装指导手册/.test(
       i.title ?? "",
-    ) &&
-    (extractPoints(i) ?? 0) > 0
+    )
   );
+}
+
+export function eligible(i: AtomGitIssue) {
+  return i.state === "open" && isTaskIssue(i) && (extractPoints(i) ?? 0) > 0;
+}
+
+function titleMatches(title: string, keyword: string) {
+  return keyword === "*" || title.toLowerCase().includes(keyword.toLowerCase());
 }
 
 export function matched(i: AtomGitIssue, rule: Rule) {
@@ -64,7 +70,7 @@ export function matched(i: AtomGitIssue, rule: Rule) {
     !i.assignee &&
     (!i.assignees || (Array.isArray(i.assignees) && !i.assignees.length)) &&
     (extractPoints(i) ?? 0) >= rule.min &&
-    (i.title ?? "").toLowerCase().includes(rule.keyword.toLowerCase())
+    titleMatches(i.title ?? "", rule.keyword)
   );
 }
 
@@ -347,7 +353,7 @@ export class Claims {
         REPOS.includes(t.repo) &&
         repos.includes(t.repo) &&
         t.points >= rule.min &&
-        t.title.toLowerCase().includes(rule.keyword.toLowerCase()) &&
+        titleMatches(t.title, rule.keyword) &&
         (t.kind === "became-available" ||
           (parseIsoTimestamp(t.created_at) ?? 0) >= rule.since)
       ) {

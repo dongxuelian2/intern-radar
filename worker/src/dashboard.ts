@@ -25,7 +25,7 @@ article button{float:right;margin:0}article:after{display:block;content:"";clear
 <button class="alt" id="logout">退出</button></section>
 <section><h2>认领控制</h2><p id="identity"></p><p id="pending"></p>
 <button id="ack" hidden>已核实结果，解除锁定</button>
-<div id="armBox"><input id="kw" placeholder="标题关键词，如 轻舟" maxlength="100">
+<div id="armBox"><input id="kw" placeholder="标题关键词，* 表示不限" maxlength="100">
 <label>最低积分 <input id="min" type="number" value="10" min="1" max="100"></label>
 <button id="arm">开启定向认领</button></div><button id="off" hidden>关闭定向认领</button>
 <small>默认手动。定向模式仅处理开启后新发布或重新开放的匹配任务，获得一项即停止。提交后请查看机器人回复并联系导师。</small></section>
@@ -91,7 +91,7 @@ async function act(path,data){
 }
 $('auth').onsubmit=e=>{e.preventDefault();key=$('key').value.trim();$('key').value='';act()};
 $('arm').onclick=()=>{const keyword=$('kw').value.trim(),min=Number($('min').value);
- if(keyword&&min>0&&confirm('允许自动提交公开认领请求？标题包含「'+keyword+'」，至少 '+min+' 分。'))act('/arm',{keyword,min})};
+ if(keyword&&min>0&&confirm('允许自动提交公开认领请求？'+(keyword==='*'?'不限标题':'标题包含「'+keyword+'」')+'，至少 '+min+' 分。'))act('/arm',{keyword,min})};
 $('ack').onclick=()=>{if(lock&&confirm('我已查看原 Issue 和机器人回复，确认可以继续申请其他任务。'))act('/ack',{id:lock.id})};
 $('off').onclick=()=>act('/disarm',{});
 $('start').onclick=()=>act('/start',{});
