@@ -27,7 +27,18 @@
 
 ## 手动部署和运维
 
-也可从 Cloudflare 连接仓库，项目根目录选择 `worker`，部署命令为 `npx wrangler deploy`。在 Worker 运行时设置以下 Secrets。不要把这些值放在 wrangler.jsonc 或公开构建日志里。
+使用 Cloudflare Workers Builds 连接 GitHub 仓库时，在 Worker 的「设置 → 构建 → 生产」中配置以下选项。
+
+| 选项 | 值 |
+| --- | --- |
+| 生产分支 | `main` |
+| 根目录 | `/worker` |
+| 构建命令 | `npm run typecheck && npm test` |
+| 部署命令 | `npx wrangler deploy` |
+
+推送到 `main` 后，在 GitHub 提交页查看 Cloudflare 构建检查。类型检查和测试均通过后才会执行部署。部署完成后，在面板确认两个仓库的最近扫描时间继续更新，认领规则和未决申请仍符合预期。日常更新无需重新执行 `npm run setup`，该命令会关闭已有的定向规则。
+
+在 Worker 运行时设置以下 Secrets。不要把这些值放在构建变量、wrangler.jsonc 或公开构建日志里。
 
 | 名称 | 用途 |
 | --- | --- |
