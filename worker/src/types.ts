@@ -2,11 +2,13 @@ import type { MonitorDurableObject } from "./monitor-do";
 
 export interface Env {
   MONITOR_DO: DurableObjectNamespace<MonitorDurableObject>;
+  AUTO_START?: string;
+  EXPECTED_LOGIN?: string;
+  NTFY_TOPIC?: string;
   ADMIN_TOKEN?: string;
   ATOMGIT_TOKEN?: string;
   DEFAULT_REPOS?: string;
   DEFAULT_INTERVAL_SEC?: string;
-  ATOMGIT_API_HOST?: string;
 }
 
 export type AtomGitLabel = string | { name?: string | null };
@@ -27,6 +29,7 @@ export interface AtomGitIssue {
   updated_at?: string | null;
   comments?: number | null;
   comments_count?: number | null;
+  pull_request?: unknown;
   assignee?: unknown;
   assignees?: unknown;
 }

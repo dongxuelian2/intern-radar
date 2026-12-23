@@ -1,3 +1,4 @@
+import { dashboard } from "./dashboard";
 import { MonitorDurableObject } from "./monitor-do";
 import type { Env } from "./types";
 
@@ -39,6 +40,8 @@ function getSingletonStub(env: Env): DurableObjectStub<MonitorDurableObject> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === "GET" && new URL(request.url).pathname === "/")
+      return dashboard();
     if (!env.ADMIN_TOKEN || !env.ADMIN_TOKEN.trim()) {
       return Response.json(
         { error: "ADMIN_TOKEN secret is not configured" },

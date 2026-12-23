@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "setup": "node setup.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.4",

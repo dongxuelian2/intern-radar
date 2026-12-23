@@ -1,3 +1,5 @@
+import { Claims, HOST, REPOS } from "./claims";
+import { notify } from "./notify";
 import { DurableObject } from "cloudflare:workers";
 import { AtomGitClient, AtomGitError } from "./atomgit";
 import {
@@ -32,7 +34,7 @@ import type {
   TaskRecord,
 } from "./types";
 
-const REPO_NAME_RE = /^[^/\s]+\/[^/\s]+$/;
+const REPO_NAME_RE = /^[a-zA-Z0-9_-][\w.-]*\/[a-zA-Z0-9_-][\w.-]*$/;
 
 export class ConfigValidationError extends Error {
   constructor(message: string) {
@@ -62,13 +64,17 @@ export function validateConfigPatch(
     const cleaned: string[] = [];
     for (const r of patch.repos) {
       if (typeof r !== "string" || !REPO_NAME_RE.test(r.trim())) {
-        throw new ConfigValidationError(`Invalid repository format: ${String(r)}`);
+        throw new ConfigValidationError(
+          `Invalid repository format: ${String(r)}`,
+        );
       }
       const trimmed = r.trim();
       if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
     }
     if (cleaned.length > 20) {
-      throw new ConfigValidationError("At most 20 repositories can be monitored");
+      throw new ConfigValidationError(
+        "At most 20 repositories can be monitored",
+      );
     }
     next.repos = cleaned;
   }
@@ -120,16 +126,12 @@ export function validateConfigPatch(
     if (typeof patch.api_host !== "string") {
       throw new ConfigValidationError("api_host must be a string URL");
     }
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(patch.api_host);
-    } catch {
-      throw new ConfigValidationError("api_host must be a valid URL");
+    if (patch.api_host.replace(/\/+$/, "") !== HOST) {
+      throw new ConfigValidationError(
+        "api_host must be https://api.atomgit.com",
+      );
     }
-    if (parsedUrl.protocol !== "https:") {
-      throw new ConfigValidationError("api_host must use https://");
-    }
-    next.api_host = parsedUrl.toString().replace(/\/+$/, "");
+    next.api_host = HOST;
   }
 
   return next;
@@ -147,13 +149,19 @@ function sanitizeErrorMessage(err: unknown): string {
 }
 
 export class MonitorDurableObject extends DurableObject<Env> {
+  private claims: Claims;
   private scanInFlight: Promise<ScanOutcome> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.claims = new Claims(ctx.storage.sql, env);
     ctx.blockConcurrencyWhile(async () => {
       runMigrations(this.ctx.storage.sql);
       this.ensureDefaultConfig();
+      const sql = ctx.storage.sql;
+      if (!getMeta(sql, "pushCursor"))
+        setMeta(sql, "pushCursor", this.getHealthResponse().latest_event_id);
+      if (getMeta(sql, "scanning") === "1") setMeta(sql, "scanning", "0");
     });
   }
 
@@ -166,7 +174,8 @@ export class MonitorDurableObject extends DurableObject<Env> {
       .split(",")
       .map((s) => s.trim())
       .filter((s) => REPO_NAME_RE.test(s));
-    const repos = rawRepos.length > 0 ? Array.from(new Set(rawRepos)) : [DEFAULT_REPO];
+    const repos =
+      rawRepos.length > 0 ? Array.from(new Set(rawRepos)) : [DEFAULT_REPO];
 
     const parsedInterval = Number.parseInt(
       this.env.DEFAULT_INTERVAL_SEC || "120",
@@ -181,10 +190,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
       interval_sec: intervalSec,
       full_calibration_sec: 3600,
       reconcile_limit: 5,
-      api_host: (this.env.ATOMGIT_API_HOST || "https://api.atomgit.com").replace(
-        /\/+$/,
-        "",
-      ),
+      api_host: HOST,
       max_subrequests_per_run: 35,
     };
   }
@@ -195,7 +201,11 @@ export class MonitorDurableObject extends DurableObject<Env> {
       setMeta(sql, "config", JSON.stringify(this.defaultConfig()));
     }
     if (!getMeta(sql, "enabled")) {
-      setMeta(sql, "enabled", "0");
+      setMeta(
+        sql,
+        "enabled",
+        this.env.AUTO_START === "1" && this.env.ADMIN_TOKEN?.trim() ? "1" : "0",
+      );
     }
   }
 
@@ -222,10 +232,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
           typeof parsed.reconcile_limit === "number"
             ? parsed.reconcile_limit
             : fallback.reconcile_limit,
-        api_host:
-          typeof parsed.api_host === "string" && parsed.api_host
-            ? parsed.api_host
-            : fallback.api_host,
+        api_host: HOST,
         max_subrequests_per_run:
           typeof parsed.max_subrequests_per_run === "number"
             ? Math.min(40, Math.max(5, parsed.max_subrequests_per_run))
@@ -276,7 +283,11 @@ export class MonitorDurableObject extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(target);
       setMeta(sql, "next_alarm_at", target);
       setMeta(sql, "last_recovery_at", nowMs);
-      setMeta(sql, "recovery_count", getMetaNumber(sql, "recovery_count", 0) + 1);
+      setMeta(
+        sql,
+        "recovery_count",
+        getMetaNumber(sql, "recovery_count", 0) + 1,
+      );
       return { action: "recovered", next_alarm_at: target };
     }
 
@@ -332,17 +343,42 @@ export class MonitorDurableObject extends DurableObject<Env> {
     let outcome: ScanOutcome | null = null;
 
     try {
-      for (const repo of config.repos) {
-        const repoRes = await this.scanRepo(client, repo, config, nowMs);
-        totalChanged += repoRes.changed;
-        if (repoRes.pendingMoreWork) {
-          anyPendingMoreWork = true;
+      // Rotate priority even on failure or large backfills.
+      const start = getMetaNumber(sql, "repoCursor", 0) % config.repos.length;
+      if (config.repos.length > 1)
+        setMeta(sql, "repoCursor", (start + 1) % config.repos.length);
+      const order = [
+        ...config.repos.slice(start),
+        ...config.repos.slice(0, start),
+      ];
+      let partialError: unknown;
+      for (const repo of order) {
+        try {
+          const repoRes = await this.scanRepo(client, repo, config, nowMs);
+          totalChanged += repoRes.changed;
+          if (repoRes.pendingMoreWork) anyPendingMoreWork = true;
+        } catch (e) {
+          if (
+            !(e instanceof AtomGitError) ||
+            [401, 403, 418, 429].includes(e.status ?? 0)
+          )
+            throw e;
+          partialError = e;
         }
       }
+      // Do not delay a time-sensitive claim waiting for an optional push service.
+      const push = notify(sql, this.env.NTFY_TOPIC);
+      try {
+        if (client.hasBudget(4)) await this.claims.tick(client, config.repos);
+      } finally {
+        await push;
+      }
+      if (partialError) throw partialError;
 
       const durationMs = Date.now() - startWall;
       setMeta(sql, "consecutive_failures", 0);
-      setMeta(sql, "cooldown_until", 0);
+      if (getMetaNumber(sql, "cooldown_until", 0) <= nowMs)
+        setMeta(sql, "cooldown_until", 0);
       setMeta(sql, "last_error", "");
       setMeta(sql, "last_success_at", nowMs);
       setMeta(sql, "last_run_at", nowMs);
@@ -372,7 +408,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
 
       let cooldownSec = baseBackoff;
       if (err instanceof AtomGitError) {
-        if (err.status === 429) {
+        if (err.status === 429 || err.status === 418) {
           cooldownSec = Math.max(900, baseBackoff, err.retryAfterSec);
         } else if (err.status === 401 || err.status === 403) {
           cooldownSec = Math.max(900, baseBackoff, err.retryAfterSec);
@@ -381,7 +417,10 @@ export class MonitorDurableObject extends DurableObject<Env> {
         }
       }
 
-      const nextCooldownUntil = nowMs + cooldownSec * 1000;
+      const nextCooldownUntil = Math.max(
+        getMetaNumber(sql, "cooldown_until", 0),
+        Math.max(nowMs, Date.now()) + cooldownSec * 1000,
+      );
       const sanitized = sanitizeErrorMessage(err);
       const durationMs = Date.now() - startWall;
 
@@ -410,13 +449,14 @@ export class MonitorDurableObject extends DurableObject<Env> {
       setMeta(sql, "scanning", "0");
       const effectiveCooldown = getMetaNumber(sql, "cooldown_until", 0);
       if (this.isEnabled()) {
+        const finished = Math.max(nowMs, Date.now());
         let nextAt: number;
         if (effectiveCooldown > nowMs) {
           nextAt = effectiveCooldown;
         } else if (anyPendingMoreWork) {
-          nextAt = nowMs + Math.min(config.interval_sec, 15) * 1000;
+          nextAt = finished + Math.min(config.interval_sec, 15) * 1000;
         } else {
-          nextAt = nowMs + config.interval_sec * 1000;
+          nextAt = finished + config.interval_sec * 1000;
         }
         await this.ctx.storage.setAlarm(nextAt);
         setMeta(sql, "next_alarm_at", nextAt);
@@ -555,7 +595,26 @@ export class MonitorDurableObject extends DurableObject<Env> {
     let reconcileRemaining = config.reconcile_limit;
 
     for (const issue of openIssues) {
-      if (!isInternshipIssue(issue)) continue;
+      if (!/^[A-Za-z0-9_-]+$/.test(String(issue.number))) continue;
+      if (
+        issue.pull_request ||
+        !isInternshipIssue(issue) ||
+        /测试任务说明|实习测试任务指南|任务列表|实习报名|开源共建任务池/.test(
+          issue.title ?? "",
+        )
+      ) {
+        if (
+          knownMap.has(String(issue.number)) &&
+          knownMap.get(String(issue.number))?.last_status !== "non-intern"
+        )
+          this.markTerminalStatus(
+            repo,
+            String(issue.number),
+            "non-intern",
+            nowMs,
+          );
+        continue;
+      }
       const n = String(issue.number);
       const fp = issueFingerprint(issue);
       const snap = knownMap.get(n);
@@ -707,12 +766,18 @@ export class MonitorDurableObject extends DurableObject<Env> {
   ): Promise<boolean> {
     const n = String(issue.number);
     const comments = await client.listAllComments(repo, n);
-    const { status, events } = classifyIssue(issue, comments);
+    const classified = classifyIssue(issue, comments);
+    const { events } = classified;
+    const status =
+      classified.status === "available" &&
+      (issue.comments ?? issue.comments_count ?? 0) > comments.length
+        ? "uncertain"
+        : classified.status;
     const pts = extractPoints(issue);
     const labels = extractLabels(issue);
     const fp = issueFingerprint(issue);
     const title = issue.title ?? "";
-    const url = issue.html_url || `https://atomgit.com/${repo}/issues/${n}`;
+    const url = `https://atomgit.com/${repo}/issues/${n}`;
 
     const firstOf = (kind: string): string | null => {
       const hit = events.find(([k]) => k === kind);
@@ -752,7 +817,8 @@ export class MonitorDurableObject extends DurableObject<Env> {
       )
       .toArray();
     const prevStatus =
-      prevKnownStatus ?? (prevStatusRow.length > 0 ? prevStatusRow[0]!.status : null);
+      prevKnownStatus ??
+      (prevStatusRow.length > 0 ? prevStatusRow[0]!.status : null);
 
     let eventKind: MonitorEventKind | null = null;
     if (prevStatus === null) {
@@ -885,6 +951,69 @@ export class MonitorDurableObject extends DurableObject<Env> {
     const method = request.method.toUpperCase();
 
     try {
+      if (path === "/panel" && method === "GET") {
+        const sql = this.ctx.storage.sql;
+        const cfg = this.loadConfig();
+        return this.jsonResponse({
+          ...this.getStatusResponse(),
+          ...this.claims.info(),
+          push: !this.env.NTFY_TOPIC
+            ? "off"
+            : !/^[\w-]{24,64}$/.test(this.env.NTFY_TOPIC)
+              ? "invalid"
+              : getMetaNumber(sql, "pushAfter", 0)
+                ? "retry"
+                : "on",
+          tasks: queryTasks(sql, { status: "available", limit: 500 }).filter(
+            (t) => cfg.repos.includes(t.repo) && REPOS.includes(t.repo),
+          ),
+          recent: sql
+            .exec(
+              "SELECT id,repo,number,title,points,kind,status,seen_at FROM monitor_events WHERE kind IN ('new-task','became-available') AND status='available' ORDER BY id DESC LIMIT 15",
+            )
+            .toArray(),
+        });
+      }
+      if (
+        method === "POST" &&
+        ["/check", "/claim", "/arm", "/disarm", "/ack"].includes(path)
+      ) {
+        const sql = this.ctx.storage.sql;
+        const client = new AtomGitClient({
+          host: HOST,
+          token: this.env.ATOMGIT_TOKEN,
+        });
+        if (path === "/disarm") this.claims.disarm();
+        else if (path === "/ack")
+          this.claims.clear((await request.json<{ id: string }>()).id);
+        else {
+          if (getMetaNumber(sql, "cooldown_until", 0) > Date.now())
+            return this.jsonResponse({ error: "cooldown" }, 429);
+          if (path === "/check")
+            return this.jsonResponse({
+              login: await this.claims.identity(client),
+            });
+          const input = await request.json<Record<string, unknown>>();
+          if (path === "/arm") {
+            if (typeof input.keyword !== "string")
+              throw new ConfigValidationError("Invalid keyword");
+            await this.claims.identity(client);
+            this.claims.arm(input.keyword, Number(input.min));
+          } else {
+            const result = await this.claims.attempt(
+              client,
+              { repo: String(input.repo), number: String(input.number) },
+              this.loadConfig().repos,
+            );
+            return this.jsonResponse(
+              { result, ...this.claims.info() },
+              result === "submitted" ? 200 : 409,
+            );
+          }
+        }
+        return this.jsonResponse(this.claims.info());
+      }
+
       if (path === "/health" && method === "GET") {
         return this.jsonResponse(this.getHealthResponse());
       }
@@ -1016,6 +1145,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
       }
 
       if (path === "/stop" && method === "POST") {
+        this.claims.disarm();
         setMeta(this.ctx.storage.sql, "enabled", "0");
         setMeta(this.ctx.storage.sql, "next_alarm_at", 0);
         await this.ctx.storage.deleteAlarm();
@@ -1027,15 +1157,28 @@ export class MonitorDurableObject extends DurableObject<Env> {
 
       return this.jsonResponse({ error: "Not found" }, 404);
     } catch (err) {
+      if (
+        err instanceof AtomGitError &&
+        ([401, 403, 418, 429].includes(err.status ?? 0) || err.retryAfterSec)
+      ) {
+        const sql = this.ctx.storage.sql;
+        const until = Math.max(
+          getMetaNumber(sql, "cooldown_until", 0),
+          Date.now() + Math.max(900, err.retryAfterSec) * 1000,
+        );
+        setMeta(sql, "cooldown_until", until);
+        setMeta(sql, "last_error", sanitizeErrorMessage(err));
+        if (this.isEnabled()) {
+          await this.ctx.storage.setAlarm(until);
+          setMeta(sql, "next_alarm_at", until);
+        }
+      }
       const message = sanitizeErrorMessage(err);
       const isValidation =
         err instanceof ConfigValidationError ||
         err instanceof SyntaxError ||
         (err instanceof Error && message.includes("Invalid"));
-      return this.jsonResponse(
-        { error: message },
-        isValidation ? 400 : 500,
-      );
+      return this.jsonResponse({ error: message }, isValidation ? 400 : 500);
     }
   }
 }

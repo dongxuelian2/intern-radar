@@ -22,8 +22,8 @@
     "crons": ["*/15 * * * *"]
   },
   "vars": {
-    "DEFAULT_REPOS": "openeuler/opensource-intern",
-    "DEFAULT_INTERVAL_SEC": "120",
-    "ATOMGIT_API_HOST": "https://api.atomgit.com"
+    "AUTO_START": "1",
+    "DEFAULT_REPOS": "openeuler/llvm-project,openeuler/opensource-intern",
+    "DEFAULT_INTERVAL_SEC": "30"
   }
 }

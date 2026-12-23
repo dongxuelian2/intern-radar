@@ -1,6 +1,6 @@
 # Intern Radar
 
-openEuler 实习任务统计、监控和认领 CLI。Python 3.10+，仅标准库，支持 Windows/Linux/macOS。
+openEuler 实习任务统计、监控和认领。云端部署请直接看 [Worker 快速启动](worker/README.md)。本地 CLI 使用 Python 3.10+，仅标准库，支持 Windows/Linux/macOS。
 
 ## 项目目标与路线图
 
@@ -58,8 +58,10 @@ python radar.py claim 'openeuler/opensource-intern#123' --execute
 若社区允许自动认领，可启动一次性定向监控；匹配关键词及最低积分且状态明确可领取时提交一次申请，随后退出：
 
 ```bash
-python radar.py watch --interval 120 --keyword Qingzhou --keyword 轻舟 --min-points 10 --auto-claim
+python radar.py watch --interval 120 --keyword Qingzhou --keyword 轻舟 --min-points 10 --auto-claim --new-only
 ```
+
+`--new-only` 首轮建立基线，只考虑之后新发布或机器人明确释放的任务。复查时不再符合条件则继续检查其他候选。发送超时会查询自己的评论并停止。
 
 不启用自动认领时 watch 仅查询和输出。实际发出命令不代表机器人接受或导师批准。单次 POST 不自动重试；若请求结果不明，先检查 Issue。SQLite 中的本地认领记录阻止重复提交。当前版本不会自动释放或批量认领任务。
 
@@ -78,17 +80,8 @@ python -m unittest -q
 
 See [deployment guide](deploy/README.md) for incremental read-only monitoring, persistent rate-limit cooldowns, health checks, and Linux process supervision.
 
-## Cloudflare Workers 全天候部署（免费套餐）
+## Cloudflare Workers 全天候部署
 
-如果希望免常驻服务器部署只读监控，可使用 [`worker/`](worker/README.md) 中的 TypeScript + SQLite-backed Durable Objects + Alarm + 低频 Cron 看门狗实现（保留上述 Python 全部统计、测试与 Linux 部署能力）：
+监控 `openeuler/llvm-project` 和 `openeuler/opensource-intern`。Windows 安装 Node.js 22.12+ 后，运行 [worker/deploy.cmd](worker/deploy.cmd)，在本地输入 AtomGit ID 和个人访问令牌，并在浏览器授权 Cloudflare。部署脚本会更新同名 Worker、启动监控并检查首轮扫描。
 
-```bash
-cd worker
-npm ci
-npm run typecheck && npm test
-npx wrangler login
-openssl rand -hex 32 | npx wrangler secret put ADMIN_TOKEN
-npx wrangler deploy
-```
-
-详细配置、管理接口（`/health`、`/status`、`/tasks`、`/events`、`/stats`、`/config`、`/start`、`/stop`、`/export`）与免费额度估算见 [worker/README.md](worker/README.md)。
+打开部署输出的地址进入中文面板。默认手动确认，可按标题关键词和最低分开启一次性定向认领。详见 [部署、通知与故障恢复](worker/README.md)。

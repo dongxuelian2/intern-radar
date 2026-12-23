@@ -7,6 +7,9 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
+          DEFAULT_REPOS: "openeuler/opensource-intern",
+          DEFAULT_INTERVAL_SEC: "120",
+          AUTO_START: "0",
           ADMIN_TOKEN: "test-admin-secret-token",
         },
       },

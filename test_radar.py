@@ -14,6 +14,21 @@ class FakeAPI:
         if body is not None: self.posts+=1; return {'id':99}
         return self.i
 class TestRadar(unittest.TestCase):
+    def test_bilingual_points(self):
+        self.assertEqual(points(issue(body="〖任务分值/Points〗 40")),40)
+    def test_two_applicants(self):
+        cs=[comment('/intern-assign','a'),comment('/intern-assign','b'),comment('@b , 还未通过开源实习资格申请')]
+        self.assertEqual(classify(issue(),cs)[0],'uncertain')
+    def test_timeout_intent(self):
+        class Timeout(FakeAPI):
+            def call(self,path,params=None,body=None):
+                if path=='/user':return {'login':'a'}
+                if body:self.posts+=1;raise TimeoutError()
+                return self.i
+        db=db_open(':memory:');api=Timeout(issue())
+        with self.assertRaises(RuntimeError):claim(api,db,'o/r','160',True)
+        with self.assertRaises(ValueError):claim(api,db,'o/r','160',True)
+        self.assertEqual(api.posts,1)
     def test_points(self): self.assertEqual(points(issue()),10)
     def test_unknown(self): self.assertIsNone(points(issue(body='实现10个功能')))
     def test_available(self): self.assertEqual(classify(issue(),[])[0],'available')

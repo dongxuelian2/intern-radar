@@ -71,7 +71,10 @@ export class AtomGitClient {
   private latestLatencyMs: number | null = null;
 
   constructor(options: AtomGitClientOptions) {
-    this.baseUrl = `${options.host.replace(/\/+$/, "")}/api/v5`;
+    if (options.host.replace(/\/+$/, "") !== "https://api.atomgit.com") {
+      throw new Error("Invalid AtomGit API host");
+    }
+    this.baseUrl = "https://api.atomgit.com/api/v5";
     this.token = options.token;
     this.timeoutMs = options.timeoutMs ?? 15000;
     this.maxSubrequests = options.maxSubrequests ?? 35;
@@ -137,6 +140,7 @@ export class AtomGitClient {
     try {
       const response = await this.fetchFn(url.toString(), {
         method: "GET",
+        redirect: "manual",
         headers,
         signal: controller.signal,
       });
@@ -178,8 +182,7 @@ export class AtomGitClient {
           "timeout",
         );
       }
-      const message =
-        err instanceof Error ? err.message : "Unknown network error";
+      const message = "request failed";
       throw new AtomGitError(
         `AtomGit network error on ${path}: ${message}`,
         "network",
@@ -271,7 +274,11 @@ export class AtomGitClient {
       }
       const pageSig = items
         .map((c) => {
-          const obj = c as { id?: unknown; created_at?: unknown; body?: unknown };
+          const obj = c as {
+            id?: unknown;
+            created_at?: unknown;
+            body?: unknown;
+          };
           return String(obj.id ?? `${obj.created_at ?? ""}:${obj.body ?? ""}`);
         })
         .join("|");
@@ -282,6 +289,9 @@ export class AtomGitClient {
         );
       }
       seenPages.add(pageSig);
+      if (items.some((c) => !c || typeof c.body !== "string")) {
+        throw new AtomGitError("Invalid comment data", "invalid_json");
+      }
       all.push(...(items as AtomGitComment[]));
       if (items.length < 100) {
         return all;

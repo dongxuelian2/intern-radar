@@ -19,12 +19,12 @@ const TZ_ISO_RE =
   /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const POINTS_TEXT_RE =
-  /(?:任务分值|任务积分|任务分数|积分值|积分)\s*[〗】\]：:]*\s*(?:\*\*)?\s*(\d{1,3})\s*分?/;
+  /(?:任务分值|任务积分|任务分数|积分值|积分)(?:\s*[/／]\s*points?)?\s*[〗】\]：:]*\s*(?:\*\*)?\s*(\d{1,3})\s*分?/i;
 const POINTS_LABEL_RE =
   /^(?:openatom|intern(?:-task)?|points?|score)[-_ ](\d{1,3})$/;
 const MIGRATED_BOT_RE = /^\[?@[^\s\],]+(?:\]\([^)]+\))?\s*,/;
 const RELEASE_RE =
-  /任务(?:已|被|已被)?释放|重新开放认领|取消认领成功|成功取消认领/;
+  /用户已经放弃此任务|任务(?:已|被|已被)?释放|重新开放认领|取消认领成功|成功取消认领/;
 const DONE_RE = /已获得\s*\d+\s*积分/;
 const ATTEMPT_RE = /^\/intern-assign$/i;
 
@@ -32,7 +32,9 @@ const ATTEMPT_RE = /^\/intern-assign$/i;
  * Parse an ISO 8601 timestamp with an explicit timezone into epoch milliseconds.
  * Rejects timezone-naive strings to match Python radar.parse().
  */
-export function parseIsoTimestamp(value: string | null | undefined): number | null {
+export function parseIsoTimestamp(
+  value: string | null | undefined,
+): number | null {
   if (!value || typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!TZ_ISO_RE.test(trimmed)) return null;
@@ -46,7 +48,9 @@ export function parseIsoTimestamp(value: string | null | undefined): number | nu
 /**
  * Parse a --since / since filter supporting YYYY-MM-DD (UTC midnight) or timezone-aware ISO 8601.
  */
-export function parseSinceTimestamp(value: string | null | undefined): number | null {
+export function parseSinceTimestamp(
+  value: string | null | undefined,
+): number | null {
   if (!value || typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -75,7 +79,9 @@ export function extractLabels(issue: Pick<AtomGitIssue, "labels">): string[] {
   for (const item of raw) {
     const name =
       typeof item === "object" && item !== null ? (item.name ?? "") : item;
-    const normalized = String(name ?? "").trim().toLowerCase();
+    const normalized = String(name ?? "")
+      .trim()
+      .toLowerCase();
     seen.add(normalized);
   }
   return Array.from(seen).sort();
@@ -129,6 +135,7 @@ export function classifyIssue(
   });
 
   const events: CommentEventTuple[] = [];
+  const pending = new Set<string>();
   for (const c of sortedComments) {
     const body = (c.body ?? "").trim();
     const user = c.user ?? null;
@@ -137,7 +144,11 @@ export function classifyIssue(
         ? user.login
         : "";
     const createdAt = c.created_at ?? null;
-    if (parseIsoTimestamp(createdAt) === null || !createdAt) continue;
+    if (!createdAt || parseIsoTimestamp(createdAt) === null) {
+      if (ATTEMPT_RE.test(body) || login.toLowerCase() === BOT)
+        pending.add("?");
+      continue;
+    }
 
     const isNativeBot = login.toLowerCase() === BOT;
     const isMigratedBot = !user && MIGRATED_BOT_RE.test(body);
@@ -151,14 +162,18 @@ export function classifyIssue(
         events.push(["done", createdAt]);
       } else if (RELEASE_RE.test(body)) {
         if (isNativeBot || issue.state !== "open") {
+          pending.clear();
           events.push(["released", createdAt]);
         }
       } else if (isNativeBot && body.includes("还未通过开源实习资格申请")) {
+        const name = /^\[?@([\w.-]+)(?=[\]\s,，])/.exec(body)?.[1];
+        if (name) pending.delete(name.toLowerCase());
         events.push(["rejected", createdAt]);
       } else if (isNativeBot && body.includes("已被他人认领")) {
         events.push(["occupied", createdAt]);
       }
     } else if (ATTEMPT_RE.test(body)) {
+      pending.add(login.toLowerCase() || "?");
       events.push(["attempt", createdAt]);
     }
   }
@@ -175,14 +190,7 @@ export function classifyIssue(
     }
   }
 
-  let pendingAttempt = false;
-  for (const [kind] of events) {
-    if (kind === "attempt") {
-      pendingAttempt = true;
-    } else if (kind === "rejected" || kind === "released") {
-      pendingAttempt = false;
-    }
-  }
+  const pendingAttempt = pending.size > 0;
 
   let status: TaskStatus;
   if (issue.state !== "open") {
