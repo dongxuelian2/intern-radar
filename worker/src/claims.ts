@@ -12,6 +12,7 @@ import {
   parseIsoTimestamp,
 } from "./classifier";
 import { getMeta, getMetaNumber, setMeta } from "./db";
+import { enqueueClaimMail, flushMail, mailEnabled } from "./mail";
 import type { AtomGitComment, AtomGitIssue, Env } from "./types";
 
 export const HOST = "https://api.atomgit.com";
@@ -26,6 +27,8 @@ type Rule = {
 };
 type Claim = Target & {
   id: string;
+  title?: string;
+  points?: number | null;
   login: string;
   sent: number;
   state:
@@ -82,7 +85,8 @@ function updateFromComments(c: Claim, comments: AtomGitComment[]) {
   const ordered = [...comments].sort(
     (a, b) =>
       (parseIsoTimestamp(a.created_at) ?? 0) -
-      (parseIsoTimestamp(b.created_at) ?? 0),
+      (parseIsoTimestamp(b.created_at) ?? 0) ||
+      Number(isAttempt(b)) - Number(isAttempt(a)),
   );
   let found = false;
   for (const item of ordered) {
@@ -243,6 +247,8 @@ export class Claims {
         number: t.number,
         login,
         id: crypto.randomUUID(),
+        title: issue.title?.slice(0, 160),
+        points: extractPoints(issue),
         sent: Date.now(),
         state: "unknown",
         before: comments.map((x) => String(x.id)),
@@ -291,6 +297,14 @@ export class Claims {
         // Timeout or truncated success response. Reconcile via GET, never resend.
       }
       if (client.hasBudget()) await this.recheck(client);
+      // The first read can beat the bot. Only re-read comments, never retry a POST.
+      const waiting = this.read<Claim>("claim");
+      if (mailEnabled(this.env) && waiting && waiting.id === c.id &&
+          (waiting.state === "posted" || waiting.state === "unknown") &&
+          client.hasBudget() && this.allowed()) {
+        await scheduler.wait(2000);
+        if (this.allowed() && this.read<Claim>("claim")?.id === c.id) await this.recheck(client);
+      }
       return "submitted";
     } finally {
       this.busy = false;
@@ -320,12 +334,20 @@ export class Claims {
     if (this.claim?.id !== c.id) return;
     const old = c.state;
     updateFromComments(c, comments);
+    const justConfirmed = old !== "reserved" &&
+      (c.state === "reserved" || c.state === "approved") && mailEnabled(this.env);
+    if (justConfirmed) {
+      enqueueClaimMail(this.sql, {
+        ...c, url: taskUrl(c), approved: c.state === "approved",
+      });
+    }
     if (c.state !== old) this.write("claim", c);
     if (c.state === "lost" && this.rule) {
       this.write("lastClaim", c);
       this.write("claim", null);
     } else if (["approved", "reserved", "rejected"].includes(c.state))
       this.disarm();
+    if (justConfirmed) await flushMail(this.sql, this.env);
   }
   async tick(client: AtomGitClient, repos: string[]) {
     if (!this.allowed() || this.busy) return;

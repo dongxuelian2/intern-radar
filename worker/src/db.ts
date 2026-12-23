@@ -13,7 +13,7 @@ import type {
   WeeklyStatsRow,
 } from "./types";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export function runMigrations(sql: SqlStorage, nowMs = Date.now()): void {
   sql.exec(`
@@ -98,6 +98,20 @@ export function runMigrations(sql: SqlStorage, nowMs = Date.now()): void {
       1,
       nowMs,
     );
+  }
+  if (!applied.has(2)) {
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS claim_mail (
+        id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        due INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT
+      );
+    `);
+    sql.exec("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)", nowMs);
   }
 }
 

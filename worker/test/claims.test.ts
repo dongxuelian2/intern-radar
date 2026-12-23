@@ -7,6 +7,7 @@ import { AtomGitClient } from "../src/atomgit";
 import { classifyIssue, extractPoints } from "../src/classifier";
 import { setMeta } from "../src/db";
 import { notify } from "../src/notify";
+import { flushMail, mailStatus, testMail } from "../src/mail";
 import type { AtomGitComment, AtomGitIssue } from "../src/types";
 
 const net = setupNetwork();
@@ -91,12 +92,120 @@ it("only serves a static shell without authentication", async () => {
     "frame-ancestors 'none'",
   );
   expect(await shell.text()).not.toContain(env.ADMIN_TOKEN);
-  for (const path of ["panel", "claim", "arm", "ack", "check", "disarm"])
+  for (const path of ["panel", "claim", "arm", "ack", "check", "disarm", "mail-test"])
     expect((await SELF.fetch("https://worker.test/" + path)).status).toBe(401);
   expect(
     (await req("/config", { api_host: "https://example.com" })).status,
   ).toBe(400);
   expect((await req("/config", { repos: ["../x"] })).status).toBe(400);
+});
+const mailEnv = { ...config, CLAIM_EMAIL: "me@example.org", RESEND_API_KEY: "test-sending-key" };
+const mailEndpoint = "https://api.resend.com/emails";
+
+it("emails only the first confirmed reservation for this user, including same-second replies", async () => {
+  const sent: string[] = [];
+  net.use(http.post(mailEndpoint, async ({ request }) => {
+    sent.push(await request.text());
+    return HttpResponse.json({ id: "mail-1" });
+  }));
+  await inStore(async (a, sql) => {
+    await a.attempt(client(), target, REPOS);
+    const b = new Claims(sql, mailEnv);
+    const own = comment(81, user, "/intern-assign");
+    const reply = (id: number, name: string, body: string) =>
+      ({ ...comment(id, name, body), created_at: own.created_at });
+    cs = [reply(82, bot, "@other , 感谢您认领此任务"), reply(83, "stranger", "@" + user + " , 成功领取该任务"), own];
+    await b.tick(client(), REPOS);
+    expect(sent).toHaveLength(0);
+    cs.unshift(reply(84, bot, "[@" + user + "](https://atomgit.com/" + user + ") , 感谢您认领此任务"));
+    await b.tick(client(), REPOS);
+    expect(b.claim?.state).toBe("reserved");
+    cs.push(comment(85, bot, "@" + user + " , 恭喜您已成功领取该任务"));
+    await new Claims(sql, mailEnv).tick(client(), REPOS);
+    expect(b.claim?.state).toBe("approved");
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!)).toMatchObject({
+      to: [mailEnv.CLAIM_EMAIL], subject: expect.stringContaining("占位"),
+      text: expect.stringContaining("https://atomgit.com/" + repo + "/issues/7"),
+    });
+    for (const word of ["20 分", "编译器", "导师"]) expect(sent[0]).toContain(word);
+    for (const value of [token, mailEnv.RESEND_API_KEY, env.ADMIN_TOKEN]) expect(sent[0]).not.toContain(value);
+    expect(mailStatus(sql, mailEnv).pending).toBe(false);
+  });
+});
+
+it("retries only email after a timeout, even after clearing the claim", async () => {
+  const keys: string[] = [];
+  const payloads: string[] = [];
+  net.use(http.post(mailEndpoint, async ({ request }) => {
+    keys.push(request.headers.get("Idempotency-Key")!);
+    payloads.push(await request.text());
+    if (keys.length === 1) return HttpResponse.error();
+    return HttpResponse.json({ id: "mail-2" });
+  }));
+  await inStore(async (a, sql) => {
+    await a.attempt(client(), target, REPOS);
+    cs = [comment(81, user, "/intern-assign"), comment(82, bot, "@" + user + " , 成功领取该任务")];
+    const b = new Claims(sql, mailEnv);
+    await b.tick(client(), REPOS);
+    expect(b.claim?.state).toBe("approved");
+    expect(mailStatus(sql, mailEnv)).toMatchObject({ pending: true, error: "network" });
+    b.clear(b.claim!.id);
+    await flushMail(sql, mailEnv);
+    expect(keys).toHaveLength(1);
+    sql.exec("UPDATE claim_mail SET due=0");
+    await Promise.all([flushMail(sql, mailEnv), flushMail(sql, mailEnv)]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^intern-radar\//);
+    expect(keys[0]).toBe(keys[1]);
+    expect(payloads[0]).toBe(payloads[1]);
+    expect(mailStatus(sql, mailEnv).pending).toBe(false);
+  });
+  expect(posts).toEqual(["7"]);
+});
+
+it("quickly rechecks a delayed bot reply, with no second claim", async () => {
+  let reads = 0, mails = 0;
+  net.use(
+    http.get(url + "/7/comments", () => {
+      reads++;
+      if (reads === 1) return HttpResponse.json([]);
+      if (reads === 2) cs.push(comment(81, user, "/intern-assign"));
+      if (reads === 3) cs.push(comment(82, bot, "@" + user + " , 感谢您认领此任务"));
+      return HttpResponse.json(cs);
+    }),
+    http.post(mailEndpoint, () => {
+      mails++;
+      return HttpResponse.json({ id: "quick" });
+    }),
+  );
+  await inStore(async (_, sql) => {
+    const a = new Claims(sql, mailEnv);
+    await a.attempt(client(), target, REPOS);
+    expect(a.claim?.state).toBe("reserved");
+  });
+  expect(mails).toBe(1);
+  expect(posts).toEqual(["7"]);
+}, 10000);
+
+it("limits authenticated mail tests to a fixed recipient and leaves rules untouched", async () => {
+  const sent: string[] = [];
+  net.use(http.post(mailEndpoint, async ({ request }) => {
+    sent.push(await request.text());
+    return HttpResponse.json({ id: "test" });
+  }));
+  expect((await SELF.fetch("https://worker.test/mail-test", { method: "POST" })).status).toBe(401);
+  await inStore(async (a, sql) => {
+    a.arm("*", 1);
+    const rule = a.rule;
+    expect(await testMail(sql, mailEnv)).toEqual({ ok: true });
+    expect(await testMail(sql, mailEnv)).toEqual({ error: "wait_one_minute" });
+    expect(a.rule).toEqual(rule);
+    expect(a.claim).toBeNull();
+  });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("【测试】");
+  expect(posts).toEqual([]);
 });
 it("recognizes bilingual points and keeps concurrent claimants distinct", () => {
   expect(extractPoints(issue("1"))).toBe(20);

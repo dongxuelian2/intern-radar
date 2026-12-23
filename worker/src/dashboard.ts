@@ -19,7 +19,7 @@ article button{float:right;margin:0}article:after{display:block;content:"";clear
 <div id="msg" role="status"></div>
 <main hidden>
 <section><h2 id="health"></h2><div id="summary"></div><div id="repos"></div>
-<p id="error"></p>
+<div id="mail"></div><p id="error"></p>
 <button id="start">启动</button><button class="alt" id="stop">停止</button>
 <button class="alt" id="refresh">刷新</button><button class="alt" id="desktop">桌面提醒</button>
 <button class="alt" id="logout">退出</button></section>
@@ -55,6 +55,8 @@ function render(d){
  lock=c;
  $('health').textContent=({running:'运行中',cooldown:'冷却中',scanning:'扫描中',stopped:'已停止'})[h.status]+' · '+d.config.interval_sec+' 秒间隔';
  $('summary').textContent='最近成功 '+time(h.last_success_at)+'　下次扫描 '+time(h.next_alarm_at)+'　推送 '+d.push;
+ const m=d.mail;
+ $('mail').textContent='认领邮件 · '+(!m?.enabled?'未配置':m.error==='expired'?'发送失败，已停止重试，请核对任务':m.pending?'等待发送 '+(m.error||'')+'　下次尝试 '+time(m.retry_at):'已开启'+(m.last_sent_at?'　最近发送 '+time(m.last_sent_at):m.last_test_at?'　测试发送 '+time(m.last_test_at):''));
  $('repos').textContent=d.repos.map(x=>x.repo+' '+(x.initialized?'已建基线':'初始化中')).join('　');
  $('error').textContent=h.last_error||'';
  $('identity').textContent=(d.ready?'目标账号 '+d.expected:'只读 · 未配置账号或令牌')+'　'+(r?'定向 · '+r.keyword+' ≥ '+r.min+' 分':'手动确认');

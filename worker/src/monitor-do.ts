@@ -1,5 +1,6 @@
 import { Claims, HOST, REPOS, isTaskIssue } from "./claims";
 import { notify } from "./notify";
+import { flushMail, mailStatus, testMail } from "./mail";
 import { DurableObject } from "cloudflare:workers";
 import { AtomGitClient, AtomGitError } from "./atomgit";
 import {
@@ -258,6 +259,8 @@ export class MonitorDurableObject extends DurableObject<Env> {
     action: "noop_stopped" | "healthy" | "recovered";
     next_alarm_at: number | null;
   }> {
+    // A previously confirmed claim still needs its email during an upstream cooldown.
+    await flushMail(this.ctx.storage.sql, this.env);
     if (!this.isEnabled()) {
       return { action: "noop_stopped", next_alarm_at: null };
     }
@@ -311,6 +314,7 @@ export class MonitorDurableObject extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const config = this.loadConfig();
     const startWall = Date.now();
+    await flushMail(sql, this.env);
     const cooldownUntil = getMetaNumber(sql, "cooldown_until", 0);
 
     if (cooldownUntil > nowMs) {
@@ -950,12 +954,17 @@ export class MonitorDurableObject extends DurableObject<Env> {
     const method = request.method.toUpperCase();
 
     try {
+      if (path === "/mail-test" && method === "POST") {
+        const result = await testMail(this.ctx.storage.sql, this.env);
+        return this.jsonResponse(result, result.ok ? 200 : result.error === "wait_one_minute" ? 429 : 502);
+      }
       if (path === "/panel" && method === "GET") {
         const sql = this.ctx.storage.sql;
         const cfg = this.loadConfig();
         return this.jsonResponse({
           ...this.getStatusResponse(),
           ...this.claims.info(),
+          mail: mailStatus(sql, this.env),
           push: !this.env.NTFY_TOPIC
             ? "off"
             : !/^[\w-]{24,64}$/.test(this.env.NTFY_TOPIC)

@@ -5,6 +5,8 @@ export interface Env {
   AUTO_START?: string;
   EXPECTED_LOGIN?: string;
   NTFY_TOPIC?: string;
+  RESEND_API_KEY?: string;
+  CLAIM_EMAIL?: string;
   ADMIN_TOKEN?: string;
   ATOMGIT_TOKEN?: string;
   DEFAULT_REPOS?: string;
